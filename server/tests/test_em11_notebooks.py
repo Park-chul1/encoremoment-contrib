@@ -1,13 +1,14 @@
 """The EM-11 Kaggle notebooks (server/tools/kaggle/*.ipynb) without Kaggle, GPUs or models.
 
-A full notebook 2 run takes hours, so a mistake in its own code (a wrong flag, shard or file name,
-or resume that reuses the wrong files) must show here, not on Kaggle. Notebook 2 runs cell by cell:
-each command it gives the tool goes through the tool's real argument parser and writes a stand-in
-output; git, pip, GPUs and models are never touched. Kaggle keeps no output of a version that ends
-in an error, so after the preflight a failed stage must not fail the notebook.
+A full notebook 2 or 3 run takes hours, so a mistake in its own code (a wrong flag, shard or file
+name, or resume that reuses the wrong files) must show here, not on Kaggle. Notebooks 2 and 3 run
+cell by cell: each command they give the tools goes through the tool's real argument parser and
+writes a stand-in output; git, pip, GPUs and models are never touched. Kaggle keeps no output of a
+version that ends in an error, so after the preflight a failed stage must not fail the notebook.
 """
 import ast
 import builtins
+import hashlib
 import io
 import subprocess
 import json
@@ -27,8 +28,12 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import em11_compare as core  # noqa: E402
+import em11_finetune as ft  # noqa: E402
 
 CREATED = "2026-11-27T10:00:00+00:00"
+
+
+NOTEBOOKS = ["em11-prepare.ipynb", "em11-compare.ipynb", "em11-finetune.ipynb"]
 
 
 def code_cells(name):
@@ -36,7 +41,7 @@ def code_cells(name):
     return ["".join(c["source"]) for c in book["cells"] if c["cell_type"] == "code"]
 
 
-@pytest.mark.parametrize("name", ["em11-prepare.ipynb", "em11-compare.ipynb"])
+@pytest.mark.parametrize("name", NOTEBOOKS)
 def test_notebook_code_parses_and_defines_every_name_it_reads(name):
     tree = ast.parse("\n\n".join(code_cells(name)))
     defined = set(dir(builtins)) | {"display"}
@@ -55,7 +60,7 @@ def test_notebook_code_parses_and_defines_every_name_it_reads(name):
     assert not unknown
 
 
-@pytest.mark.parametrize("name", ["em11-prepare.ipynb", "em11-compare.ipynb"])
+@pytest.mark.parametrize("name", NOTEBOOKS)
 def test_notebooks_run_the_main_branch(name):
     # A feature branch is deleted once merged; Kaggle then cannot check it out.
     assert 'REF = "main"' in code_cells(name)[0]
@@ -241,3 +246,249 @@ def test_a_stage_that_fails_after_the_preflight_still_lets_the_notebook_finish(
 def test_a_failure_in_the_preflight_stops_the_notebook_before_any_long_stage(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="preflight-clip failed"):
         run_notebook(tmp_path, monkeypatch, fail=["clip"])
+
+
+# ---- notebook 3: fine-tuning -----------------------------------------------------------------
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def model(path, created=CREATED, extra=True, **meta):
+    """A stand-in weights file with the .json train writes beside it."""
+    path.write_bytes(f"weights {path.name} {meta}".encode())
+    meta = {"data_created": created, "selection": None, "extra": {"clips": 9} if extra else None, "folds": 5,
+            "weights_sha256": sha(path), "best_epoch": 2, "best_val_map": 0.6, "history": [{"val_map": 0.5}],
+            "train_clips": 10, "seconds": 1, **meta}
+    path.with_suffix(".json").write_text(json.dumps(meta))
+
+
+class FinetuneStand(Stand):
+    """Notebook 3's commands: em11_finetune.py through its real argument parser, and the fine-tuned
+    scorer through em11_compare's; every output is a stand-in."""
+
+    def __init__(self, monkeypatch, fail=()):
+        super().__init__(monkeypatch, fail)
+        for name in ft.COMMANDS:
+            monkeypatch.setitem(ft.COMMANDS, name, getattr(self, f"_{name}"))
+
+    def finetune(self, argv):
+        argv = [str(a) for a in argv]
+        if "--out" in argv and Path(argv[argv.index("--out") + 1]).stem in self.fail:
+            self.ran.append(("failed", Path(argv[argv.index("--out") + 1]).stem))
+            return False
+        assert ft.main(argv) == 0
+        return True
+
+    def _code(self, a):
+        a.out.mkdir(parents=True, exist_ok=True)
+        self.ran.append(("code",))
+
+    def _check(self, a):
+        a.out.write_text('{"passed": true}')
+        self.ran.append(("check",))
+        return {"passed": True}
+
+    def _extra(self, a):
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / "manifest.json").write_text(json.dumps({"created": CREATED, "positives": {}, "failed": {}, "seconds": 1,
+                                                        "files": {"dev/1": {}}}))
+        self.ran.append(("extra", a.limit))
+        return {"files": {"dev/1": {}}}
+
+    def _folds(self, a):
+        a.out.mkdir(parents=True, exist_ok=True)
+        for k in range(a.folds):
+            (a.out / f"fold-{k}.json").write_text("{}")
+        self.ran.append(("folds", a.folds, bool(a.selection)))
+
+    def _train(self, a):
+        assert a.device.startswith("cuda:") and int(a.device.split(":")[1]) < 2, a.device
+        if a.extra:
+            assert (a.extra / "manifest.json").exists(), "train --extra points at no fetched clips"
+        model(a.out, selection=str(a.selection) if a.selection else None, extra=bool(a.extra), folds=a.folds)
+        self.ran.append(("train", a.out.stem, a.folds, a.epochs, bool(a.extra)))
+
+    def _handle(self, a):
+        if a.cmd == "score" and a.model == "yamnet-ft":
+            assert a.code is not None
+            weights = [Path(w) for w in str(a.weights).split(",")]
+            assert all(w.exists() for w in weights), f"{a.out.name}: scored with weights no stage wrote"
+            assert int(a.device.split(":")[1]) < 2, a.device
+            bank(a.out, a.model, selection=str(a.selection) if a.selection else None, sets=a.sets.split(","),
+                 scorer={"weights": [{"file": w.name, "sha256": sha(w)} for w in weights]})
+            self.ran.append(("score", a.out.name, [w.stem for w in weights], a.selection.name if a.selection else None))
+            return 0
+        if a.cmd == "score":
+            bank(a.out, a.model, selection=str(a.selection) if a.selection else None, sets=a.sets.split(","))
+            self.ran.append(("score", a.out.name, None, a.selection.name if a.selection else None))
+            return 0
+        if a.cmd == "analyze":
+            for spec in a.bank:
+                assert all(Path(f).exists() for f in spec.split("=", 1)[1].split(",")), spec
+            a.out.mkdir(parents=True, exist_ok=True)
+            (a.out / "report.md").write_text("# report\n")
+            self.ran.append(("analyze", {s.split("=")[0]: [Path(f).stem for f in s.split("=", 1)[1].split(",")]
+                                         for s in a.bank}, bool(a.selection)))
+            return 0
+        return super()._handle(a)
+
+    def sh(self, *cmd, check=True, cwd=None, tail=None):
+        cmd = [str(c) for c in cmd]
+        if len(cmd) > 1 and cmd[1].endswith("em11_finetune.py"):
+            if not self.finetune(cmd[2:]) and check:
+                raise subprocess.CalledProcessError(1, cmd)
+            return 0
+        return super().sh(*cmd, check=check, cwd=cwd, tail=tail)
+
+    @staticmethod
+    def out(*cmd, cwd=None):
+        if "list_physical_devices" in " ".join(map(str, cmd)):
+            return "2"
+        return Stand.out(*cmd, cwd=cwd)
+
+    def popen(self, cmd, stdout=None, stderr=None, cwd=None):
+        if not str(cmd[1]).endswith("em11_finetune.py"):
+            return super().popen(cmd, stdout, stderr, cwd)
+        code = 0 if self.finetune(cmd[2:]) else 1
+        stdout.write("done\n" if not code else "RuntimeError: stand-in failure\n")
+        stdout.flush()
+        return types.SimpleNamespace(returncode=code, poll=lambda: code, terminate=lambda: None)
+
+
+VARIANTS = ("head", "full")
+TUNED_BANKS = [f"{v}-{part}" for v in VARIANTS for part in ("eval-0", "eval-1", *(f"dev-{k}" for k in range(5)))]
+
+
+def run_finetune(tmp_path, monkeypatch, fail=(), earlier=None):
+    """Run em11-finetune.ipynb cell by cell with stand-ins; ``earlier(folder)`` fills an attached output
+    of an earlier run. Returns the notebook's names, the stand-ins and the Kaggle working folder."""
+    places = {p: tmp_path / Path(p).name for p in ("/kaggle/working", "/kaggle/input", "/tmp/encoremoment", "/tmp/em11-data",
+                                                   "/tmp/yamnet-code", "/tmp/em11-extra-tmp", "/tmp/em11-extra",
+                                                   "/tmp/preflight")}
+    for p in places.values():
+        p.mkdir()
+    manifest = {"limit": None, "files": {"x": 1}, "created": CREATED, "checks": {"copy_used": True}, "selection": {}}
+    prepared = tmp_path / "input/notebooks/me/prepare"
+    prepared.mkdir(parents=True)
+    with tarfile.open(prepared / "em11-data.tar", "w") as t:
+        for name, text in (("manifest.json", json.dumps(manifest)), ("verify-report.md", "ok\n"),
+                           ("code.json", json.dumps({"repo": "https://example.invalid/repo.git", "commit": "c"}))):
+            info = tarfile.TarInfo(f"em11-data/{name}")
+            info.size = len(text.encode())
+            t.addfile(info, io.BytesIO(text.encode()))
+    if earlier:
+        earlier(tmp_path / "input/notebooks/me/finetune")
+
+    stand = FinetuneStand(monkeypatch, fail)
+    for var in ("TF_CPP_MIN_LOG_LEVEL", "TFHUB_CACHE_DIR"):
+        monkeypatch.setenv(var, "")
+    monkeypatch.setitem(sys.modules, "IPython.display", types.SimpleNamespace(Markdown=str, display=lambda *a: None))
+    ns = {"__name__": "__main__"}
+    for i, code in enumerate(code_cells("em11-finetune.ipynb")):
+        for a, b in places.items():
+            code = code.replace(a, str(b))
+        exec(compile(code, f"cell {i}", "exec"), ns)
+        if "def on_gpus" in code:
+            ns.update(sh=stand.sh, out=stand.out, venv=lambda name, requirements: f"/venv-{name}/bin/python",
+                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2),
+                      time=types.SimpleNamespace(time=time.time, sleep=lambda s: None))
+    return ns, stand, places["/kaggle/working"]
+
+
+def split_run(stand):
+    """The preflight's commands and the long run's: the real run's folds end the preflight."""
+    end = next(i for i, r in enumerate(stand.ran) if r[0] == "folds" and r[1] == 5)
+    return stand.ran[:end + 1], stand.ran[end + 1:]
+
+
+def test_finetune_notebook_checks_and_preflights_then_trains_scores_and_compares(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_finetune(tmp_path, monkeypatch)
+
+    log = capsys.readouterr().out
+    assert log.index("PREFLIGHT PASSED") < log.index("started yamnet\n")
+    assert stand.ran[:2] == [("code",), ("check",)] and (work / "results/check.json").exists()
+    preflight, main = split_run(stand)
+    assert ("extra", 4) in preflight and ("folds", 2, True) in preflight
+    assert sorted(r[1:] for r in preflight if r[0] == "train") == sorted(
+        (f"{v}-{k}", 2, 1, True) for v in VARIANTS for k in range(2))
+    assert {r[1]: (r[2], r[3]) for r in preflight if r[0] == "score"} == {
+        "yamnet.npz": (None, "selection.json"),
+        **{f"{v}-eval-0.npz": ([f"{v}-0", f"{v}-1"], "selection.json") for v in VARIANTS},
+        **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(2)}}
+    assert [r for r in preflight if r[0] == "analyze"] == [("analyze", {
+        "yamnet": ["yamnet"], **{f"yamnet-{v}": [f"{v}-eval-0", f"{v}-dev-0", f"{v}-dev-1"] for v in VARIANTS}}, True)]
+
+    assert ("extra", None) in main
+    assert sorted(r[1:] for r in main if r[0] == "train") == sorted(
+        (f"{v}-{k}", 5, ns["EPOCHS"][v], True) for v in VARIANTS for k in range(5))
+    assert {r[1]: (r[2], r[3]) for r in main if r[0] == "score"} == {
+        "yamnet.npz": (None, None),
+        **{f"{v}-eval-{g}.npz": ([f"{v}-{k}" for k in range(5)], None) for v in VARIANTS for g in range(2)},
+        **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(5)}}
+    assert main[-1] == ("analyze", {"yamnet": ["yamnet"], **{
+        f"yamnet-{v}": [f"{v}-eval-0", f"{v}-eval-1", *(f"{v}-dev-{k}" for k in range(5))] for v in VARIANTS}}, False)
+    assert sorted(f.stem for f in (work / "models").glob("*.h5")) == sorted(f"{v}-{k}" for v in VARIANTS for k in range(5))
+    assert set(json.loads((work / "results/training.json").read_text())) == {f"{v}-{k}" for v in VARIANTS for k in range(5)}
+    assert json.loads((work / "results/run.json").read_text())["complete"] is True
+    assert "RUN COMPLETE" in log and "RUN INCOMPLETE" not in log
+
+
+def test_finetune_notebook_reuses_only_models_and_scores_that_belong_together(tmp_path, monkeypatch, capsys):
+    def earlier(folder):
+        for d in ("models", "banks", "timing"):
+            (folder / d).mkdir(parents=True)
+        for v in VARIANTS:
+            for k in range(5):  # full-3 was a preflight model: never reused
+                model(folder / "models" / f"{v}-{k}.h5", selection="/tmp/preflight/selection.json" if (v, k) == ("full", 3) else None)
+        model(folder / "models/head-9.h5", created="another prepare run")
+        bank(folder / "banks/yamnet.npz", "yamnet", sets=list(core.SETS))  # as notebook 2 writes it
+        bank(folder / "banks/pad10s-fp32-0.npz", "ast-pad10s")  # notebook 2's AST: not this notebook's
+        heads = [folder / "models" / f"head-{k}.h5" for k in range(5)]
+        weights = lambda files: {"weights": [{"file": f.name, "sha256": sha(f)} for f in files]}  # noqa: E731
+        bank(folder / "banks/head-eval-0.npz", "yamnet-ft", scorer=weights(heads))
+        bank(folder / "banks/head-dev-1.npz", "yamnet-ft", scorer=weights(heads[1:2]), selection="/kaggle/working/folds/fold-1.json")
+        bank(folder / "banks/head-dev-2.npz", "yamnet-ft", scorer=weights(heads[1:2]),  # the wrong fold's model
+             selection="/kaggle/working/folds/fold-2.json")
+        bank(folder / "banks/full-dev-3.npz", "yamnet-ft", scorer=weights([folder / "models/full-3.h5"]),
+             selection="/kaggle/working/folds/fold-3.json")
+        (folder / "timing/yamnet-cpu2.json").write_text("{}")
+
+    ns, stand, work = run_finetune(tmp_path, monkeypatch, earlier=earlier)
+
+    assert set(ns["REUSED"]) == ({f"{v}-{k}.h5" for v in VARIANTS for k in range(5)} - {"full-3.h5"}) | {
+        "yamnet.npz", "head-eval-0.npz", "head-dev-1.npz", "yamnet-cpu2.json"}
+    _, main = split_run(stand)
+    assert [r[1] for r in main if r[0] == "train"] == ["full-3"] and ("extra", None) in main
+    assert sorted(r[1] for r in main if r[0] == "score") == sorted(
+        f"{b}.npz" for b in TUNED_BANKS if b not in ("head-eval-0", "head-dev-1"))
+    assert not any(r[0] == "timing" for r in main)
+    assert main[-1][0] == "analyze" and json.loads((work / "results/run.json").read_text())["complete"] is True
+    log = capsys.readouterr().out
+    assert "yamnet: kept from an earlier run" in log and "train-head-0: kept from an earlier run" in log
+
+
+@pytest.mark.parametrize("fail, failed, without_extra", [
+    # one fold fails: that variant's eval scores and the fold's dev scores cannot run; the other variant is compared
+    (["head-2"], {"train-head-2": "exit 1", "head-eval-0": "not run: needs head-2.h5", "head-eval-1": "not run: needs head-2.h5",
+                  "head-dev-2": "not run: needs head-2.h5", "analyze yamnet-head": "left out: needs"}, False),
+    # the extra clips cannot be fetched: training goes on without them, and the run says so
+    (["em11-extra"], {"extra": "CalledProcessError"}, True),
+])
+def test_a_finetune_stage_that_fails_after_the_preflight_still_lets_the_notebook_finish(
+        tmp_path, monkeypatch, capsys, fail, failed, without_extra):
+    ns, stand, work = run_finetune(tmp_path, monkeypatch, fail=fail)  # no exception: Kaggle keeps the output
+
+    assert set(ns["FAILED"]) == set(failed)
+    assert all(ns["FAILED"][name].startswith(why) for name, why in failed.items())
+    _, main = split_run(stand)
+    assert all(r[4] is not without_extra for r in main if r[0] == "train")
+    assert main[-1][0] == "analyze" and ("yamnet-head" in main[-1][1]) is ("head-2" not in fail)
+    run = json.loads((work / "results/run.json").read_text())
+    assert run["complete"] is False and set(run["failed"]) == set(failed)
+    assert "RUN INCOMPLETE" in capsys.readouterr().out
+
+
+def test_a_finetune_preflight_failure_stops_the_notebook_before_any_long_stage(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="preflight-train-head-1 failed"):
+        run_finetune(tmp_path, monkeypatch, fail=["head-1"])

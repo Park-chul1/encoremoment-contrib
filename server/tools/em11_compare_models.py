@@ -14,6 +14,9 @@ Four variants:
 
 AST comes from Hugging Face transformers with the pinned weights (em11_compare.PINS). Scores are
 the sigmoid of its 527 AudioSet logits; YAMNet's are its own 521 class scores.
+
+``yamnet-ft`` is YAMNet fine-tuned by em11_finetune.py: YAMNet's Keras code with the weights that
+``train`` saved, on a GPU or CPU. With several weight files it scores their average.
 """
 
 from __future__ import annotations
@@ -100,6 +103,30 @@ class YamnetScorer:
         return np.stack([self.model.class_scores(pcm) for pcm in batch])
 
 
+class KerasYamnetScorer:
+    """yamnet-ft: YAMNet's Keras code (em11_finetune.Code) with weights em11_finetune.py saved."""
+
+    kind = "window"
+
+    def __init__(self, weights, code: Path | None, device: str = "cuda:0", threads: int | None = None):
+        import em11_finetune as ft
+
+        files = [Path(p) for p in str(weights or "").split(",") if p]
+        if not files or code is None:
+            raise SystemExit("yamnet-ft needs --code CODE and --weights MODEL.h5[,MODEL.h5...]")
+        tf = ft.tensorflow(device, threads)
+        found = ft.Code(code)
+        self.run = ft.WindowScorer(tf, found, files)
+        self.labels = found.labels
+        self.name = "yamnet-ft:" + "+".join(f.stem for f in files)
+        self.meta = {"model": self.name, "weights": [{"file": f.name, "sha256": core.sha256_file(f)} for f in files],
+                     "code": ft.CODE["commit"], "tensorflow": tf.__version__, "device": device,
+                     "gpu": ft.gpu_name(tf), "threads": threads}
+
+    def __call__(self, batch: list[bytes]) -> np.ndarray:
+        return self.run(np.stack([np.frombuffer(p, "<i2") for p in batch]).astype(np.float32) / 32768)
+
+
 class AstScorer:
     def __init__(self, variant: str, weights: Path, device: str = "cpu", precision: str = "fp32",
                  threads: int | None = None):
@@ -161,9 +188,11 @@ class AstScorer:
         return np.concatenate([self._run(pieces[i:i + batch]) for i in range(0, len(pieces), batch)]).max(axis=0)
 
 
-def make_scorer(variant: str, weights, device: str, precision: str, threads: int | None = None):
+def make_scorer(variant: str, weights, device: str, precision: str, threads: int | None = None, code=None):
     if variant == "yamnet":
         return YamnetScorer(weights, device, threads)
+    if variant == "yamnet-ft":
+        return KerasYamnetScorer(weights, code, device, threads)
     if weights is None:
         raise SystemExit(f"{variant} needs --weights (the AST snapshot folder)")
     return AstScorer(variant, weights, device, precision, threads)
@@ -189,7 +218,8 @@ def score(args) -> dict:
         raise SystemExit(f"unknown sets {sorted(unknown)}")
     shard_i, shard_n = (int(v) for v in args.shard.split("/"))
     skip = set(core.load_bank(*args.skip)[0]) if args.skip else set()
-    scorer = make_scorer(args.model, args.weights, args.device, args.precision, getattr(args, "threads", None))
+    scorer = make_scorer(args.model, args.weights, args.device, args.precision, getattr(args, "threads", None),
+                         getattr(args, "code", None))
     streams = core.streams(selection, sets if scorer.kind == "window" else [s for s in sets if s != "mixed"])
     used = sorted({f"{s.split}/{s.fname}" for s in streams} | {f"{s.split}/{s.background}" for s in streams if s.background})
     verify_inputs(data, manifest, used)
