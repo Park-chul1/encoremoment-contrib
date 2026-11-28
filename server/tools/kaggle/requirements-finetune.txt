@@ -1,0 +1,4 @@
+# EM-11 fine-tuning (notebook 3): YAMNet's Keras code trained on a Kaggle T4, the server's YAMNet for the
+# check and the base scores, and the analysis. Python 3.12; the CUDA libraries come as PyPI wheels.
+-r ../../requirements-yamnet.txt
+tensorflow[and-cuda]==2.18.1

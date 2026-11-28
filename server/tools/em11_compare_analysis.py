@@ -340,6 +340,10 @@ def report(result: dict) -> str:
         f"Created {result['created']}. Data: {m['clips']} prepared clips ({m['eval_hours']} h of eval audio), "
         f"copy used: {m['copy_used']}, sources {m['sources']}. Code: {result.get('commit') or 'see notebook log'}.",
         "Levels are chosen on dev clips; every number below is on eval clips.\n",
+        *(["`yamnet-head` and `yamnet-full` are YAMNet fine-tuned on dev clips (em11_finetune.py). Each dev clip is "
+           "scored by a fold model that never trained on it, so their levels are chosen like the others'; eval clips are "
+           "scored by the average of the fold models. They are charged YAMNet's time per window.\n"]
+          if set(names) & set(core.TUNED) else []),
         "## 1. Ranking without thresholds (eval, clean clips)\n",
         "Average precision (AP) per reaction. *Curated*: the reaction and living-room clips; *+ everyday*: "
         "with every other eval clip added as a negative. In brackets: 95 % interval of the difference from YAMNet.\n",
@@ -437,7 +441,8 @@ def report(result: dict) -> str:
 
 def charged_latency(timing: list[dict]) -> dict[str, float]:
     """Time per window added to each model's delay: YAMNet as the server runs it (CPU, 2 threads
-    when measured), AST on a GPU when measured (on the server's CPU it would be far slower)."""
+    when measured), AST on a GPU when measured (on the server's CPU it would be far slower).
+    A fine-tuned YAMNet (core.TUNED) is the same network on the server, so it is charged YAMNet's."""
     out = {}
     for variant in {t["variant"] for t in timing}:
         runs = [t for t in timing if t["variant"] == variant]
@@ -446,6 +451,8 @@ def charged_latency(timing: list[dict]) -> dict[str, float]:
         else:
             prefer = lambda t: (t["device"] != "cpu", t["precision"] == "fp32")  # noqa: E731
         out[variant] = max(runs, key=prefer)["median_ms"]
+    if "yamnet" in out:
+        out.update({name: out["yamnet"] for name in core.TUNED})
     return out
 
 
@@ -453,8 +460,8 @@ def _parse_banks(items: list[str]) -> dict[str, list[Path]]:
     out = {}
     for item in items:
         name, _, files = item.partition("=")
-        if name not in core.VARIANTS or not files:
-            raise SystemExit(f"--bank {item!r}: use VARIANT=FILE[,FILE...] with VARIANT one of {core.VARIANTS}")
+        if name not in core.VARIANTS + core.TUNED or not files:
+            raise SystemExit(f"--bank {item!r}: use VARIANT=FILE[,FILE...] with VARIANT one of {core.VARIANTS + core.TUNED}")
         out[name] = [Path(f) for f in files.split(",")]
     return out
 

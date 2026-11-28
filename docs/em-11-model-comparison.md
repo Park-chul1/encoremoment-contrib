@@ -1,8 +1,9 @@
 # EM-11: YAMNet against AST on a larger FSD50K evaluation
 
-Status (2026-11-27): the tooling and the two Kaggle notebooks are ready and tested without models
+Status (2026-11-29): the tooling and the two Kaggle notebooks are ready and tested without models
 (`server/tests/test_em11_compare.py`). The models themselves have not run yet: the first Kaggle smoke
-run is the first time the AST code meets torch. Section 6 will hold the results.
+run is the first time the AST code meets torch. Section 6 will hold the results. Section 7 adds a
+third notebook that fine-tunes YAMNet and measures it the same way.
 
 `docs/em-11-evaluation.md` measured the server's detector (YAMNet, `detector-v3`) on 280 FSD50K eval
 clips. Laughter recall is weak there (13 of 40). This comparison asks three questions on a much
@@ -46,7 +47,8 @@ was seen (`em11_compare.CLASSES`).
 ## 2. Data
 
 - **Source:** FSD50K ([Zenodo 4060432](https://zenodo.org/records/4060432)). The eval split is measured;
-  the dev split is only used to choose levels. FSD50K keeps uploaders apart between the two.
+  the dev split is only used to choose levels (and, in section 7, to fine-tune YAMNet). FSD50K keeps
+  uploaders apart between the two.
 - **Clips:** `docs/em-11-compare-clips.json`, made by `em11_compare.py select` from the labels
   (deterministic, seed 11). A clip joins the first group it fits, in the order below; clips carrying
   two reactions of different groups (say laughter and screaming) join none. The 8 ESC-50 clips EM-26
@@ -147,8 +149,8 @@ CPU and driver, and each stage's times next to the results.
 
 ## 5. Running it on Kaggle
 
-Two notebooks in `server/tools/kaggle/`. Notebook 1 prepares the clips on a CPU and keeps them as a
-versioned output. Notebook 2 runs the models on two T4 GPUs and writes the report. Splitting them
+Two notebooks in `server/tools/kaggle/` (a third, for fine-tuning, is in section 7). Notebook 1
+prepares the clips on a CPU and keeps them as a versioned output. Notebook 2 runs the models on two T4 GPUs and writes the report. Splitting them
 keeps the hour of clip preparation off the GPU quota, and lets notebook 2 be re-run on the same
 prepared clips.
 
@@ -229,3 +231,93 @@ python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamn
 
 Pending the Kaggle run. This section will hold the tables of `report.md` and what they mean for R2
 and for the candidate reactions.
+
+## 7. Fine-tuning YAMNet (notebook 3)
+
+YAMNet stays the production model (team decision, 2026-11-26). So the other way to find more
+reactions is to adapt YAMNet itself: same network, same input, same time per window on the
+server's CPU. Notebook 3 trains two variants and measures them exactly as section 3 measures every
+model, beside YAMNet as published.
+
+**What is trained.** Both start from YAMNet's published weights, loaded into YAMNet's own Keras code
+(`tensorflow/models`, commit `c14bf9a`, every file's SHA-256 pinned in `em11_finetune.CODE`):
+
+- `yamnet-head`: only the last layer (the 1024-value embedding to the 521 class scores) is trained.
+- `yamnet-full`: every layer is trained; the batch-norm statistics stay as published.
+
+A reaction's score is still the highest score among its classes (section 1). So a fine-tuned model
+drops in where the server's YAMNet is, and the analysis charges it YAMNet's measured time per window.
+
+Before anything is trained, `check` runs YAMNet's Keras code with the published weights against the
+TF Hub YAMNet the server runs, on 200 real analysis windows (CPU). The largest score difference must
+be at most 0.01, and the batched log-mel features must equal the official ones
+(`results/check.json`). The weights file has no published digest; this check is what ties it to the
+pinned TF Hub model.
+
+**Training clips.**
+
+- The comparison's dev clips (section 2), split into 5 folds: each group is shuffled with seed 11
+  and dealt out in turn, so every fold holds an even share of every group.
+- More FSD50K dev clips that the comparison does not use, from the pinned mirror: every one with a
+  reaction label, and 3 000 without (seed 11). The dev groups already hold every eligible scream,
+  gasp, cheering and shout clip, so the extra positives are laughter and applause beyond the
+  300-clip cap and clips that carry a reaction but join no group (laughter over music, say). Never a
+  clip of the comparison's selection, and never one of the 8 clips EM-26 ran.
+- Eval clips are never trained on.
+
+**Training.** A clip gives a random 10 s piece (a shorter clip, all of it). Half of them play over a
+random speech or music training clip at +10 or 0 dB, as the eval's playback streams do. FSD50K
+labels whole clips, so a clip's score for a reaction is its highest patch score, and the loss is
+binary cross-entropy on that, with positives weighted up for the rarer reactions (at most 10 times).
+Adam with learning rate 1e-3 (head) or 5e-5 (full), batches of 32, at most 30 (head) or 12 (full)
+epochs. Every 10th training clip of each group is held out, and the epoch with the best mean AP on
+those is kept. Epoch 0 is YAMNet as published, so a model that does not improve stays as published.
+Training stops after 4 epochs without improvement. These settings were fixed before any result.
+
+**Measured the same way.** Fold k's model scores only fold k's dev clips, so every dev clip is scored
+by a model that never trained on it, and the levels come from those scores with section 3's rule.
+Eval clips are scored by the average of the 5 fold models and replayed through `ServerSession` as in
+section 3. The report puts `yamnet-head@dev` and `yamnet-full@dev` beside `yamnet@dev` and
+`yamnet@v3`, with the bootstrap and McNemar tests against YAMNet. Windows are keyed by their audio,
+so a window of pure digital silence is the same window in dev and eval streams; it keeps its eval
+score (the analysis is given the eval files first).
+
+**Limits.**
+
+- The eval scores come from an average of 5 models; the server would run one. A model trained on
+  every dev clip is the next step only if the result is worth it, and its levels would come from
+  these out-of-fold scores.
+- Section 3's limits hold: FSD50K recordings, not an audience in a living room, and labels per clip.
+- If extra clips cannot be fetched, training goes on without them; `results/run.json` says so, and
+  a later run trains those models again.
+
+**Running it** (`server/tools/kaggle/em11-finetune.ipynb`, GPU T4 ×2)
+
+1. Import the notebook as in section 5. Settings: Accelerator *GPU T4 x2*; Internet *On*;
+   Environment *Pin to original environment*.
+2. Add Input → Your Work → notebook 1's **full** output (the version notebook 2 used). Optional:
+   also attach notebook 2's output of the same data. Its `banks/yamnet.npz` and
+   `timing/yamnet-cpu2.json` are reused, which saves about 2 hours.
+3. Save Version → *Save & Run All (Commit)*. The preflight takes about 15 minutes: the check, then
+   every stage on a few clips (extra clips, folds, one epoch per variant on 2 folds, scoring, the
+   analysis). A full run takes about 4 to 5 hours, less with notebook 2's output.
+4. Download `results/report.md`, `results/report.json`, `results/training.json` (each fold's
+   epochs and validation AP) and `results/check.json`.
+
+Notebook 2's rules hold here too. After `PREFLIGHT PASSED` the notebook always finishes. A run that
+did not complete continues when its output is attached. Models are reused only when they were made
+from the same prepared data with the extra clips, and score files only with the very models that
+made them. `server/tests/test_em11_finetune.py` tests the clip choice, folds, training audio and
+command line without TensorFlow. `server/tests/test_em11_notebooks.py` runs notebook 3 cell by cell
+with stand-ins, as it does notebook 2.
+
+```bash
+python server/tools/em11_finetune.py code --out CODE
+python server/tools/em11_finetune.py check --data DATA --code CODE --out results/check.json
+python server/tools/em11_finetune.py extra --data DATA --out EXTRA
+python server/tools/em11_finetune.py folds --data DATA --out folds
+python server/tools/em11_finetune.py train --data DATA --code CODE --extra EXTRA --variant head --fold 0 --out models/head-0.h5 --device cuda:0
+python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-0.h5 --sets dev --selection folds/fold-0.json --device cuda:0 --out banks/head-dev-0.npz
+python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-0.h5,models/head-1.h5,models/head-2.h5,models/head-3.h5,models/head-4.h5 --sets curated,mixed,everyday --device cuda:0 --out banks/head-eval-0.npz
+python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=banks/head-eval-0.npz,banks/head-dev-0.npz,banks/head-dev-1.npz,banks/head-dev-2.npz,banks/head-dev-3.npz,banks/head-dev-4.npz --timing timing/yamnet-cpu2.json --out results
+```
