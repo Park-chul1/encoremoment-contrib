@@ -1,9 +1,7 @@
 # EM-11: YAMNet against AST on a larger FSD50K evaluation
 
-Status (2026-11-29): the tooling and the two Kaggle notebooks are ready and tested without models
-(`server/tests/test_em11_compare.py`). The models themselves have not run yet: the first Kaggle smoke
-run is the first time the AST code meets torch. Section 6 will hold the results. Section 7 adds a
-third notebook that fine-tunes YAMNet and measures it the same way.
+Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results.
+Section 7 describes a third notebook that fine-tunes YAMNet and measures it the same way.
 
 `docs/em-11-evaluation.md` measured the server's detector (YAMNet, `detector-v3`) on 280 FSD50K eval
 clips. Laughter recall is weak there (13 of 40). This comparison asks three questions on a much
@@ -229,8 +227,173 @@ python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamn
 
 ## 6. Results
 
-Pending the Kaggle run. This section will hold the tables of `report.md` and what they mean for R2
-and for the candidate reactions.
+Notebook 2 ran on 2026-11-28 (commit `0f992c3`). Notebook 3 ran on 2026-11-28 (commit `b026d47`) and
+again on 2026-11-29 with the wider level range (commit `3263d97`, section 7); the re-run reused the
+first run's models and score files. Both use the same prepared data: 12 974 clips, 27.7 hours of
+eval audio. All tables below come from those runs' `report.json`.
+
+**Checks.**
+
+- Both notebooks' first runs finished every stage (`run.json`: complete, nothing failed). For the
+  re-run only `report.json` and `report.md` were kept; its score files are dated from the first run,
+  so the models and scores are the same ones.
+- YAMNet scored the same in all three runs: its AP, its levels, and the two server replays
+  (`yamnet@dev`, `yamnet@v3`) are identical.
+- The re-run changed no AP. It moved four levels, all of them of the fine-tuned models: head
+  applause never → .975, head shout .9 → .85, full laughter .9 → .85, full applause never → .975.
+  YAMNet's gasp level stayed .9 (at .85 it finds the same 5 dev clips with more false opens).
+- `em11_eval.py` on the notebook machine reproduced the committed `detector-v3` rows exactly (1 520
+  rows, 0 differ). Half precision flipped no AST decision on 2 054 windows.
+- Notebook 2 ran with the levels .01–.9. No AST level came out at .9 or never, so the new steps
+  could only have mattered for `ast-pad10s` gasp (.8), and they cannot find more dev clips than .8
+  does. It was not re-run.
+
+### Ranking without thresholds (AP, eval clips, clean)
+
+*Curated / + everyday* as in section 3. Bold: the 95 % interval of the difference from YAMNet lies
+above 0 (better); †: below 0 (worse). 43 gasp clips make that row noisy.
+
+| Reaction | Positives | yamnet | ast-pad10s | ast-cut1s | ast-clip | yamnet-head | yamnet-full |
+|---|---|---|---|---|---|---|---|
+| laughter | 236 | 0.633 | **0.808** | **0.694** | **0.783** | **0.713** | **0.777** |
+| laughter + everyday | 236 | 0.463 | **0.678** | **0.610** | **0.731** | **0.601** | **0.651** |
+| scream | 113 | 0.718 | **0.812** | 0.713 | **0.825** | 0.768 | **0.810** |
+| scream + everyday | 113 | 0.520 | **0.731** | 0.586 | **0.762** | 0.575 | 0.605 |
+| gasp | 43 | 0.223 | 0.262 | **0.341** | **0.482** | **0.342** | **0.545** |
+| gasp + everyday | 43 | 0.173 | 0.210 | **0.279** | **0.443** | 0.278 | **0.481** |
+| cheering | 98 | 0.654 | 0.673 | 0.635 | 0.619 | 0.624 | **0.748** |
+| cheering + everyday | 98 | 0.586 | 0.608 | 0.564 | 0.568 | 0.547 | **0.677** |
+| applause | 192 | 0.892 | 0.900 | 0.895 | **0.935** | **0.910** | 0.859 |
+| applause + everyday | 192 | 0.742 | 0.700 | 0.768 | **0.856** | **0.771** | 0.579† |
+| shout | 169 | 0.307 | **0.383** | 0.348 | 0.359 | 0.363 | **0.435** |
+| shout + everyday | 169 | 0.206 | **0.296** | **0.262** | **0.291** | 0.252 | 0.285 |
+
+### Levels chosen on dev clips
+
+Each cell: the level and, in brackets, the dev clips found at it. `never`: no level was allowed. The
+`ast-*` levels come from notebook 2 with the old range.
+
+| Reaction | yamnet | ast-pad10s | ast-cut1s | ast-clip | yamnet-head | yamnet-full |
+|---|---|---|---|---|---|---|
+| laughter | 0.175 (167/300) | 0.07 (236/300) | 0.08 (213/300) | 0.02 (251/300) | 0.8 (206/300) | 0.85 (265/300) |
+| scream | 0.35 (162/252) | 0.175 (182/252) | 0.2 (132/252) | 0.07 (185/252) | 0.9 (161/252) | 0.9 (162/252) |
+| gasp | 0.9 (5/57) | 0.8 (9/57) | 0.35 (19/57) | 0.6 (23/57) | 0.8 (11/57) | 0.8 (26/57) |
+| cheering | 0.1 (88/214) | 0.05 (120/214) | 0.03 (133/214) | 0.02 (106/214) | 0.8 (126/214) | 0.8 (143/214) |
+| applause | 0.35 (162/300) | 0.45 (133/300) | 0.7 (118/300) | 0.35 (126/300) | 0.975 (166/300) | 0.975 (199/300) |
+| shout | 0.275 (1/167) | 0.2 (12/167) | 0.175 (8/167) | 0.125 (10/167) | 0.85 (40/167) | 0.9 (83/167) |
+
+### Eval clips through ServerSession: clips found, clean
+
+`yamnet@v3` is the server today: detector-v3's levels for laughter, scream and gasp (0.25, 0.2 and
+0.3). The others use their own dev levels. The scream and gasp levels of detector-v3 are lower than
+the 10 % rule of section 3 allows (at .2 scream opens on 15 % of dev cheering clips; at .3 gasp
+opens on 37 % of dev breath and cough clips). They are team decisions (2026-11-26).
+
+| Reaction | yamnet@v3 | yamnet@dev | ast-pad10s@dev | ast-cut1s@dev | yamnet-head@dev | yamnet-full@dev |
+|---|---|---|---|---|---|---|
+| laughter | 104/236 (44%) | 118/236 (50%) | 155/236 (66%) | 135/236 (57%) | 142/236 (60%) | 151/236 (64%) |
+| scream | 78/113 (69%) | 59/113 (52%) | 79/113 (70%) | 46/113 (41%) | 59/113 (52%) | 42/113 (37%) |
+| gasp | 22/43 (51%) | 7/43 (16%) | 8/43 (19%) | 19/43 (44%) | 11/43 (26%) | 13/43 (30%) |
+| cheering | 44/85 (52%) | 44/85 (52%) | 52/85 (61%) | 50/85 (59%) | 47/85 (55%) | 49/85 (58%) |
+| applause | 58/100 (58%) | 58/100 (58%) | 51/100 (51%) | 47/100 (47%) | 51/100 (51%) | 20/100 (20%) |
+| shout | 2/102 (2%) | 2/102 (2%) | 5/102 (5%) | 1/102 (1%) | 14/102 (14%) | 9/102 (9%) |
+
+### False events
+
+Laughter, scream, gasp, cheering, applause or shout opened on a recording that has none.
+
+| Where | yamnet@v3 | yamnet@dev | ast-pad10s@dev | ast-cut1s@dev | yamnet-head@dev | yamnet-full@dev |
+|---|---|---|---|---|---|---|
+| speech, events per minute | 0.25 | 0.18 | 0.19 | 0.3 | 0.25 | 0.16 |
+| music, events per minute | 0.11 | 0.11 | 0.08 | 0.05 | 0.08 | 0.0 |
+| breath_cough, events per minute | 3.22 | 1.19 | 0.37 | 0.76 | 0.85 | 0.71 |
+| everyday, events per hour | 13.6 | 8.6 | 6.5 | 4.7 | 6.0 | 4.6 |
+| playback alone, events per minute | 0.19 | 0.13 | 0.06 | 0.12 | 0.13 | 0.04 |
+
+### Found over playback (+10 dB / 0 dB)
+
+| Reaction | Playback | yamnet@v3 | yamnet@dev | ast-pad10s@dev | ast-cut1s@dev | yamnet-head@dev | yamnet-full@dev |
+|---|---|---|---|---|---|---|---|
+| laughter | speech | 74 / 47 of 236 | 88 / 61 of 236 | 123 / 90 of 236 | 104 / 83 of 236 | 123 / 93 of 236 | 129 / 98 of 236 |
+| laughter | music | 63 / 40 of 236 | 80 / 54 of 236 | 121 / 90 of 236 | 90 / 66 of 236 | 104 / 71 of 236 | 137 / 101 of 236 |
+| scream | speech | 45 / 22 of 113 | 29 / 13 of 113 | 39 / 26 of 113 | 18 / 8 of 113 | 19 / 11 of 113 | 23 / 11 of 113 |
+| scream | music | 34 / 20 of 113 | 26 / 13 of 113 | 50 / 35 of 113 | 7 / 3 of 113 | 26 / 15 of 113 | 33 / 9 of 113 |
+| gasp | speech | 9 / 7 of 43 | 3 / 2 of 43 | 2 / 1 of 43 | 14 / 7 of 43 | 0 / 2 of 43 | 4 / 2 of 43 |
+| gasp | music | 8 / 6 of 43 | 0 / 1 of 43 | 3 / 2 of 43 | 8 / 6 of 43 | 2 / 2 of 43 | 5 / 2 of 43 |
+
+### Delay from onset to OPEN, median / p90 (found clips, clean)
+
+Includes the model's time per window: YAMNet and the fine-tuned models 6.1–6.4 ms on two CPU
+threads; `ast-cut1s` 10.7 ms and `ast-pad10s` 89.4 ms on a T4 GPU.
+
+| Reaction | yamnet@v3 | yamnet@dev | ast-pad10s@dev | ast-cut1s@dev | yamnet-head@dev | yamnet-full@dev |
+|---|---|---|---|---|---|---|
+| laughter | 1.34 / 7.75 s | 1.28 / 8.97 s | 0.98 / 5.21 s | 0.97 / 5.51 s | 1.24 / 6.6 s | 0.97 / 3.46 s |
+| scream | 0.76 / 3.0 s | 0.84 / 3.82 s | 0.78 / 5.43 s | 0.84 / 3.5 s | 0.79 / 4.49 s | 0.97 / 2.41 s |
+| gasp | 0.69 / 3.04 s | 4.09 / 21.78 s | 1.68 / 12.11 s | 1.08 / 5.69 s | 0.97 / 6.03 s | 1.01 / 8.72 s |
+| cheering | 1.01 / 4.58 s | 1.01 / 4.58 s | 1.08 / 4.52 s | 1.27 / 4.44 s | 1.08 / 7.17 s | 1.01 / 4.51 s |
+| applause | 1.01 / 3.09 s | 1.01 / 3.09 s | 0.92 / 2.59 s | 1.44 / 5.54 s | 1.29 / 4.73 s | 1.99 / 8.88 s |
+| shout | 6.78 / 7.89 s | 6.78 / 7.89 s | 3.46 / 8.26 s | 6.18 / 6.18 s | 3.06 / 5.18 s | 1.99 / 4.92 s |
+
+On two CPU threads a window takes `ast-cut1s` 141 ms (23 times YAMNet's 6.1 ms) and `ast-pad10s`
+1.67 s, longer than the 0.975 s window it covers. Their delays above use the GPU times.
+
+### Dev levels on eval clips
+
+Share of dev clips found at the chosen level → share of eval clips found (clean, through the
+server):
+
+| Reaction | yamnet | ast-pad10s | ast-cut1s | yamnet-head | yamnet-full |
+|---|---|---|---|---|---|
+| laughter | 56% → 50% | 79% → 66% | 71% → 57% | 69% → 60% | 88% → 64% |
+| scream | 64% → 52% | 72% → 70% | 52% → 41% | 64% → 52% | 64% → 37% |
+| gasp | 9% → 16% | 16% → 19% | 33% → 44% | 19% → 26% | 46% → 30% |
+| cheering | 41% → 52% | 56% → 61% | 62% → 59% | 59% → 55% | 67% → 58% |
+| applause | 54% → 58% | 44% → 51% | 39% → 47% | 55% → 51% | 66% → 20% |
+| shout | 1% → 2% | 7% → 5% | 5% → 1% | 24% → 14% | 50% → 9% |
+
+For YAMNet, `ast-pad10s`, `ast-cut1s` and `yamnet-head` the eval share is between 14 points below
+and 11 points above the dev share. For `yamnet-full` it is below on every reaction, by 9 (cheering)
+to 46 points (applause). Two possible causes, neither tested: (a) the dev levels come from the five
+fold models one at a time, while the eval scores are their average, which pulls high scores down;
+(b) FSD50K dev clips of one uploader may lie in several folds, so the out-of-fold dev scores may be
+optimistic.
+
+### What this says
+
+- **AST ranks better than published YAMNet** for laughter, and for scream with the pad10s or clip
+  variant. For gasp, `ast-clip` and `ast-cut1s` are better; for applause only `ast-clip` is, and for
+  cheering none of the variants is.
+- **`yamnet-full` comes close to AST at YAMNet's cost.** Its AP is within about 0.03 of the best AST
+  variant on laughter and scream, and it is the best of all models on gasp, cheering and shout (all
+  curated clips). It is worse than published YAMNet on applause with everyday sounds (0.579 against
+  0.742).
+- **Laughter found (clean)** goes from 44 % on the server today to 50 % for YAMNet at its dev level,
+  57 % (`ast-cut1s`), 60 % (`yamnet-head`), 64 % (`yamnet-full`) and 66 % (`ast-pad10s`).
+  `yamnet-full` also has the fewest false events on everyday sounds (4.6 per hour, against 13.6 for
+  the server today).
+- **R2's targets** (`docs/em-28-acceptance.md`: laughter ≥ 30 %, scream ≥ 45 %, gasp ≥ 50 %; at most
+  one false event per minute of speech or music; median delay ≤ 1.5 s) are met on this larger set
+  only by the server today (44 %, 69 %, 51 %; 0.25 and 0.11 per minute; 1.34, 0.76 and 0.69 s). Gasp
+  is at the edge: 22 of 43 clips. No configuration at its own dev levels reaches the gasp target,
+  and `ast-cut1s` and `yamnet-full` also miss the scream target. The 10 % rule (no other group opens
+  on more than 10 % of its clips) is stricter than detector-v3's levels. The server today opens on
+  breath and cough clips at 3.22 events per minute; 110 of those 132 events are gasp.
+- **Levels chosen on dev do not carry over to eval for `yamnet-full`** (subsection above): on eval it
+  finds 9 (cheering) to 46 points (applause) fewer of the clips than on dev, against −14 to +11
+  points for the other models. Its levels, and what it finds at them, need care until the cause is
+  settled.
+- **Candidate reactions** (cheering, applause, shout) on published YAMNet at its dev levels:
+  cheering 52 % and applause 58 % of the clips found; 61 % of cheering clips also open applause.
+  Shout is not detectable: 2 %, and at most 14 % for the fine-tuned models. This says what could be
+  detected; it does not add reactions.
+
+### Limits
+
+- The clips are FSD50K recordings, not an audience with a microphone and an echo canceller. See
+  section 3.
+- 43 gasp eval clips and 57 dev clips: gasp levels and recall are noisy.
+- Everything else in section 7's limits.
 
 ## 7. Fine-tuning YAMNet (notebook 3)
 
@@ -282,16 +445,17 @@ section 3. The report puts `yamnet-head@dev` and `yamnet-full@dev` beside `yamne
 so a window of pure digital silence is the same window in dev and eval streams; it keeps its eval
 score (the analysis is given the eval files first).
 
-**Levels above .9 (added after the first run).** The first full run of notebook 3 (2026-11-27,
-commit `b026d47`) chose its levels from .01 to .9, as notebooks 1 and 2 did. The fine-tuned models'
+**Levels above .9 (added after the first run).** The first full run of notebook 3 (2026-11-28,
+commit `b026d47`) chose its levels from .01 to .9, as notebook 2 did. The fine-tuned models'
 levels came out at .8 or .9, the top of that range. Applause had no allowed level for either
 fine-tuned model: at .9, 16.8 % of the dev cheering clips still opened it, more than the 10 %
 allowed. So the range now also holds .85, .925, .95, .975 and .99. This changed after results were
 seen, but only the list of levels to try: levels are still chosen on dev clips by the same rule,
 for every model (YAMNet as published and AST included), and eval clips play no part in the choice.
 Training and the eval scores are unchanged, so a run with the first run's output attached reuses
-its models and score files and only redoes the analysis. The step at .85 can change YAMNet's own
-gasp level too: at .8 gasp opened on 12 % of the dev breath and cough clips, so .9 was chosen.
+its models and score files and only redoes the analysis. In that re-run YAMNet's own levels did not
+change (gasp: .85 finds the same dev clips as .9 with more false opens, and .8 opens 12 % of breath and
+cough clips). The results are in section 6.
 
 **Limits.**
 
@@ -316,8 +480,9 @@ gasp level too: at .8 gasp opened on 12 % of the dev breath and cough clips, so 
    epochs and validation AP) and `results/check.json`.
 
 To redo only the analysis (as after the levels change above), also attach the earlier notebook 3
-run's output. Its 10 models and score files are reused; the check, the extra clips, the preflight
-and the analysis run again, about an hour in all.
+run's output. Its 10 models and score files are reused; the check, the preflight and the analysis run
+again (the analysis took about half an hour the first time). The extra clips are only fetched again when
+a model still has to be trained.
 
 Notebook 2's rules hold here too. After `PREFLIGHT PASSED` the notebook always finishes. A run that
 did not complete continues when its output is attached. Models are reused only when they were made
