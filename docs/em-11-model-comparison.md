@@ -100,7 +100,7 @@ a model again.
    interval of its AP difference from YAMNet (2 000 paired bootstrap resamples, positives and
    negatives resampled apart, seed 11).
 2. **Levels chosen on dev clips.** `em11_eval.py`'s rule, per model and reaction: the level (from
-   .01 to .9) that finds the most dev clips of the reaction while no other dev group, everyday
+   .01 to .99; the steps above .8 were added later, see section 7) that finds the most dev clips of the reaction while no other dev group, everyday
    sounds included, opens it on more than 10 % of its clips. A clip that carries the reaction's own
    labels (a cheering clip that is also applause) does not count against it. Ties: fewest false
    opens, then the highest level. Scores are rounded to 3 decimals before the comparison, as the
@@ -282,6 +282,17 @@ section 3. The report puts `yamnet-head@dev` and `yamnet-full@dev` beside `yamne
 so a window of pure digital silence is the same window in dev and eval streams; it keeps its eval
 score (the analysis is given the eval files first).
 
+**Levels above .9 (added after the first run).** The first full run of notebook 3 (2026-11-27,
+commit `b026d47`) chose its levels from .01 to .9, as notebooks 1 and 2 did. The fine-tuned models'
+levels came out at .8 or .9, the top of that range. Applause had no allowed level for either
+fine-tuned model: at .9, 16.8 % of the dev cheering clips still opened it, more than the 10 %
+allowed. So the range now also holds .85, .925, .95, .975 and .99. This changed after results were
+seen, but only the list of levels to try: levels are still chosen on dev clips by the same rule,
+for every model (YAMNet as published and AST included), and eval clips play no part in the choice.
+Training and the eval scores are unchanged, so a run with the first run's output attached reuses
+its models and score files and only redoes the analysis. The step at .85 can change YAMNet's own
+gasp level too: at .8 gasp opened on 12 % of the dev breath and cough clips, so .9 was chosen.
+
 **Limits.**
 
 - The eval scores come from an average of 5 models; the server would run one. A model trained on
@@ -303,6 +314,10 @@ score (the analysis is given the eval files first).
    analysis). A full run takes about 4 to 5 hours, less with notebook 2's output.
 4. Download `results/report.md`, `results/report.json`, `results/training.json` (each fold's
    epochs and validation AP) and `results/check.json`.
+
+To redo only the analysis (as after the levels change above), also attach the earlier notebook 3
+run's output. Its 10 models and score files are reused; the check, the extra clips, the preflight
+and the analysis run again, about an hour in all.
 
 Notebook 2's rules hold here too. After `PREFLIGHT PASSED` the notebook always finishes. A run that
 did not complete continues when its output is attached. Models are reused only when they were made
