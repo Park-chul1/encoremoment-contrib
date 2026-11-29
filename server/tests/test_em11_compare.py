@@ -378,7 +378,7 @@ def test_levels_leave_out_clips_that_carry_the_reaction_and_count_dev_everyday()
     assert levels["applause"]["chosen"]["found"] == 2 and levels["applause"]["level"] == .6
     assert levels["applause"]["chosen"]["worst_false"] == 0
     # Laughter: no dev laughter clips; levels up to .4 would open 20 % of everyday clips.
-    assert levels["laughter"]["level"] == .9 and levels["laughter"]["chosen"]["found"] == 0
+    assert levels["laughter"]["level"] == analysis.LEVELS[-1] and levels["laughter"]["chosen"]["found"] == 0
     scan = {r["level"]: r for r in levels["laughter"]["scan"]}
     assert scan[.4]["worst_false"] == .2 and scan[.4]["worst_group"] == core.EVERYDAY and not scan[.4]["allowed"]
     # Nothing allowed: never opens.
@@ -388,6 +388,21 @@ def test_levels_leave_out_clips_that_carry_the_reaction_and_count_dev_everyday()
     assert i_laugh == 0
     assert analysis.opens(np.float32(.9), .9) and not analysis.opens(np.float32(.8994), .9)
     assert analysis.opens(np.array([.9, .8994], np.float32), .9).tolist() == [True, False]
+
+
+def test_levels_reach_above_point_nine_for_models_that_score_high():
+    # A fine-tuned model scores its applause clips near 1, and 2 of 10 cheering clips at .93: at .9 that
+    # is 20 % false, so before the grid went above .9 no level was allowed and applause never opened.
+    groups = {g: [] for g in core.GROUPS}
+    groups.update(applause=["a0", "a1", "a2"], cheering=[f"c{i}" for i in range(10)])
+    labels = {f"dev/{f}": ["Applause"] for f in groups["applause"]} | {f"dev/c{i}": ["Cheering"] for i in range(10)}
+    i_app = core.REACTIONS.index("applause")
+    dev = {k: np.zeros(len(core.REACTIONS), np.float32) for k in labels}
+    for f, s in (("a0", .99), ("a1", .97), ("a2", .9), ("c0", .93), ("c1", .93)):
+        dev[f"dev/{f}"][i_app] = s
+    chosen = analysis.choose_levels(dev, {"dev": {"groups": groups}}, labels)["applause"]
+    assert chosen["level"] == .95 and chosen["chosen"]["found"] == 2 and chosen["chosen"]["worst_false"] == 0
+    assert {r["level"]: r["allowed"] for r in chosen["scan"]}[.9] is False
 
 
 # ---- the whole analysis -------------------------------------------------------------------
@@ -439,7 +454,7 @@ def test_analysis_through_serversession(tmp_path):
     assert s["yamnet@dev"]["found"]["scream"]["k"] == 1 and s["ast-cut1s@dev"]["found"]["scream"]["k"] == 0
     assert s["yamnet@dev"]["found"]["cheering"]["k"] == 1
     # Dev had no applause clips, so applause got the highest level and its .4 opens nothing.
-    assert lv["yamnet"]["applause"]["level"] == .9 and s["yamnet@dev"]["opened_on"]["cheering"]["applause"] == 0
+    assert lv["yamnet"]["applause"]["level"] == analysis.LEVELS[-1] and s["yamnet@dev"]["opened_on"]["cheering"]["applause"] == 0
     assert s["yamnet@v3"]["found"]["scream"]["k"] == 1  # .3 passes detector-v3's .2 too
     assert result["mcnemar"]["ast-cut1s@dev"]["scream"] == {"only_a": 1, "only_b": 0, "p": 1.0}
 

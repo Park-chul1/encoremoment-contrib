@@ -36,8 +36,11 @@ import em11_eval as em11
 from encore_server.audio import WINDOW_MS
 from encore_server.detector import DetectorConfig
 
+# Fine-tuned models push their scores up, so their levels sit near the top: the steps above .8 were
+# added after the first notebook 3 run, where .9 was the highest level and no level was allowed for
+# applause (docs/em-11-model-comparison.md, section 7). Levels are still chosen on dev clips only.
 LEVELS = (.01, .02, .03, .04, .05, .06, .07, .08, .09, .1, .125, .15, .175, .2, .225, .25, .275, .3,
-          .35, .4, .45, .5, .6, .7, .8, .9)
+          .35, .4, .45, .5, .6, .7, .8, .85, .9, .925, .95, .975, .99)
 NEVER = 1.01  # a level no score reaches: used when no level is allowed on dev
 MAX_FALSE = em11.MAX_FALSE
 BOOT = 2000
