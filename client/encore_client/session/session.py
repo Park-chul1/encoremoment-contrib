@@ -329,6 +329,7 @@ class Session:
         self.bad_messages = 0
         self.last_anchor: dict[str, Any] | None = None
         self.microphone_on_start = microphone_on_start
+        self.request_microphone: Callable[[], bool] | None = None
         self.reconnect_delays_ms = tuple(reconnect_delays_ms or ())
         self.controls: list[dict[str, Any]] = []  # every control_update made, in order (R11 resync)
         self.acks: dict[str, str] = {}  # idempotency_key -> the server's last ack status
@@ -363,7 +364,10 @@ class Session:
         self._transport = self._factory(self.url)
         self._transport.start()
         if self.microphone_on_start:
-            self.set_sensor("microphone", True)
+            if self.request_microphone is None:
+                self.set_sensor("microphone", True)
+            else:
+                self.request_microphone()
 
     def reconnect(self) -> None:
         """Open the stream again after a drop, resuming after the last applied cursor (R11).
