@@ -1,7 +1,8 @@
 # EM-11: YAMNet against AST on a larger FSD50K evaluation
 
-Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results.
-Section 7 describes a third notebook that fine-tunes YAMNet and measures it the same way.
+Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results of the
+comparison. Section 7 describes a third notebook that fine-tunes YAMNet, and has the results of its final
+run: `yamnet-head` is better than the server's YAMNet by the bar set before the run, `yamnet-full` is not.
 
 `docs/em-11-evaluation.md` measured the server's detector (YAMNet, `detector-v3`) on 280 FSD50K eval
 clips. Laughter recall is weak there (13 of 40). This comparison asks three questions on a much
@@ -461,7 +462,7 @@ its models and score files and only redoes the analysis. In that re-run YAMNet's
 change (gasp: .85 finds the same dev clips as .9 with more false opens, and .8 opens 12 % of breath and
 cough clips). The results are in section 6.
 
-**Final run: the models to try on the server (2026-11-29, not run yet).** The runs of section 6 could not
+**Final run: the models to try on the server (2026-11-29, commit `0ac5e52`).** The runs of section 6 could not
 say whether the fine-tuned models' levels hold: eval was scored by an average of five models, while the
 server runs one, and a fold model could be tested on clips by people it trained on. One run now trains
 the final models, compares them with the server's YAMNet and writes them as the server loads them.
@@ -497,11 +498,79 @@ The bar was set before the run: a final model is better than the server today if
 budget, it finds significantly more laughter (McNemar p < .05) and not significantly fewer screams or
 gasps, with no more false events of any of the three reactions.
 
-**Trying a final model on the server.** The server loads any folder of that form:
-`python -m encore_server --model yamnet --yamnet-path FOLDER`. Two things are still to do before that:
+### Results of the final run
 
-- The levels. The server's are detector-v3's and fit the published YAMNet; a fine-tuned model needs its
-  own (`@v3budget` in the report), which is a code change (`DetectorConfig`).
+Every stage finished (`run.json`: complete, nothing failed; about 2.1 hours, with YAMNet's score file and
+timing reused). `check` passed (largest score difference 6.9e-6) and both exports passed (at most 1.4e-6
+from the weights). The final models trained on 6 758 clips, the head for 14 epochs (folds: 12, 14, 13, 15,
+22) and the full model for 9 (folds: 10, 9, 1, 10, 5). YAMNet's own numbers (AP, levels, `yamnet@v3`) are
+the ones of section 6.
+
+Eval clips, clean, through `ServerSession`, at detector-v3's false-open budget. *False events*: that
+reaction on speech, music, breath-and-cough and everyday recordings (26.0 hours).
+
+| | Level | Found today | Found | Only it / only today | p | False events today | False events |
+|---|---|---|---|---|---|---|---|
+| `yamnet-head` laughter | 0.85 | 104/236 (44 %) | 135/236 (57 %) | +33 / −2 | < .0001 | 98 | 74 |
+| `yamnet-head` scream | 0.85 | 78/113 (69 %) | 74/113 (65 %) | +8 / −12 | .50 | 113 | 55 |
+| `yamnet-head` gasp | 0.6 | 22/43 (51 %) | 27/43 (63 %) | +9 / −4 | .27 | 215 | 175 |
+| `yamnet-full` laughter | 0.9 | 104/236 (44 %) | 154/236 (65 %) | +58 / −8 | < .0001 | 98 | **132** |
+| `yamnet-full` scream | 0.7 | 78/113 (69 %) | 84/113 (74 %) | +14 / −8 | .29 | 113 | **189** |
+| `yamnet-full` gasp | 0.275 | 22/43 (51 %) | 21/43 (49 %) | +7 / −8 | 1.0 | 215 | 56 |
+
+**Against the bar.** `yamnet-head` passes: significantly more laughter, screams and gasps not
+significantly fewer, fewer false events of all three. `yamnet-full` fails: more false laughter and more
+false screams than today.
+
+**`yamnet-head` against R2's targets.** 57 %, 65 % and 63 % found (targets 30, 45 and 50 %); 0.26 false
+laughter, scream or gasp events per minute of speech and 0.03 of music (target: at most 1; the server
+today: 0.23 and 0.03; section 6's 0.25 and 0.11 also count the candidate reactions); median delay 1.34, 0.82 and 0.59 s (target: at most 1.5 s).
+
+**Over playback** it finds more laughter in all four conditions (355 of 944 against 224); gasps barely
+change (31 of 172 against 30).
+
+**What `yamnet-head` does not improve.**
+
+- Screams: four fewer of 113 found (not significant). Over speech at +10 dB it finds 35 against 45
+  (+5 / −15, p = .04, not corrected for the 15 comparisons of this kind). Over the other three playback
+  conditions the differences are −3, +1 and +2.
+- Speech: the fewer false events come from everyday sounds (267 → 164 events of the three reactions) and
+  from breath and cough (132 → 109). On speech there are 30 instead of 26: laughter 6 → 13, gasp 12 → 15,
+  scream 8 → 2.
+- Gasp against breathing: 26 % of the breath-and-cough clips still open gasp (28 % today).
+
+**Do the levels carry over?** For `yamnet-head`, as well as YAMNet's own do. Found on dev → on eval:
+laughter 58 → 57 %, scream 79 → 65 % (YAMNet 81 → 69 %), gasp 54 → 63 %; the final model is inside the
+range of the five fold models alone (laughter 51–57 %, scream 63–77 %, gasp 53–67 %), and opens on as
+many other clips as YAMNet at its level (laughter 69 and 69) or fewer. For `yamnet-full` what it finds
+carries over (65 → 65 %, 75 → 74 %, 51 → 49 %), but how many other clips it opens on does not follow from
+its fold models (laughter 116 against 88 on average, scream 160 against 108, gasp 50 against 152), and those
+differ widely from each other (laughter found 43–69 %). The gap of section 6 is gone, so it probably came
+from the shared uploaders, the average of five models, or both.
+
+**What `yamnet-full` shows.** It ranks best on clean curated clips (laughter 0.781, gasp 0.457, cheering
+0.776), and finds the most over playback (laughter 466 of 944, screams 238 of 452 against 121). With the
+everyday clips as negatives it is no better than the head on laughter (0.599 against 0.601) and below
+published YAMNet on screams (0.497 against 0.520) and applause (0.622 against 0.742). Stricter levels could
+lower its false events, but choosing them now would be choosing on the eval clips.
+
+**The model on file.** `export/yamnet-head.tar.gz`: SavedModel
+`google/yamnet/1@sha256:1068ab4bbaac638f`, full digest
+`1068ab4bbaac638f3b1ab93300fb31d644948c8091d6e0ef0b3dd238dc5635a7` (recomputed from the downloaded file,
+equal to `export-head.json`). The server's published YAMNet is `c59c5744e1b92942`.
+
+**Trying the final model on the server.** The server loads any folder of that form:
+`python -m encore_server --model yamnet --yamnet-path FOLDER`. Uploading the folder alone is not enough:
+
+- The levels. The fine-tuned scores are much higher than the published model's, so at today's levels the
+  head model opens far too often: laughter at 0.25 on 46 % of the eval speech clips (1 % for YAMNet),
+  scream at 0.2 on 11 %, gasp at 0.3 on 10 % (whole clips, `results/clip-scores.npz`). Two places hold
+  levels: `DetectorConfig` (detector-v3), and `TabRules` (`server/encore_server/fusion.py`), which decides
+  laughter instead of `DetectorConfig` whenever the face model is loaded, so always under
+  `deploy/start-server.sh`: 0.25 alone, or 0.10 with a smile. **The measurements above replay without the
+  face model, so they do not cover the smile rule.** On dev, the
+  false-open budget of YAMNet at 0.10 gives 0.6 for the head model (243 of 300 found, against 201); the
+  smile rule itself can only be tried live.
 - The bundle. `deploy/start-server.sh` takes the one SavedModel under `models/tfhub/` and checks
   `reports/model-sha256.txt`, so the folder replaces the published one there and the manifest and its
   digest are made again.
@@ -512,7 +581,8 @@ them may be used is to be settled before it serves anyone outside the team.
 **Limits.**
 
 - The eval clips have been looked at in every run, so they are not a fresh test set. Nothing is chosen
-  on them, but the decision to train final models came from their results.
+  on them, but the decision to train final models came from their results, and so does the choice of
+  `yamnet-head` over `yamnet-full`.
 - A final model's levels come from its fold models' scores, not its own: it has no dev clips left to be
   measured on. Section 7 of the report shows whether that holds on eval.
 - Section 3's limits hold: FSD50K recordings, not an audience in a living room, and labels per clip.
@@ -528,9 +598,8 @@ them may be used is to be settled before it serves anyone outside the team.
    `banks/yamnet.npz` and `timing/yamnet-cpu2.json` are reused, which saves about an hour.
 3. Save Version → *Save & Run All (Commit)*. The preflight takes less than 15 minutes: the check, then
    every stage on a few clips (extra clips, folds, one epoch per variant on 2 folds and for the final
-   models, the export, scoring, the analysis). A full run takes about 2.5 to 3 hours when YAMNet's score
-   file is reused, about 4 otherwise (estimates: the first run's training took 63 minutes and its
-   analysis of four configurations 32; this one analyses six).
+   models, the export, scoring, the analysis). A full run took about 2.1 hours (2026-11-29, YAMNet's score
+   file reused; without it, add about an hour).
 4. Download `results/report.md`, `results/report.json`, `results/run.json` (what was reused, and what
    failed), `results/training.json` (each model's epochs and validation AP), `results/check.json`,
    `results/folds.json`, `results/export-*.json` and `results/clip-scores.npz`, and the two models in
