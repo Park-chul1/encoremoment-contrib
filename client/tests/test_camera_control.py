@@ -319,3 +319,20 @@ def test_mic_and_camera_report_independent_states_in_the_same_workspace(app, tmp
     finally:
         workspace.shutdown()
         workspace.close()
+
+
+@pytest.mark.parametrize("decision, cancel", [(True, False), (False, False), (True, True)])
+def test_camera_permission_precedes_device_and_first_frame_timeout(decision, cancel):
+    cam, device, _, transport, clock, _ = make(permission=None)
+    assert not cam.enable() and cam.show_stop_button
+    clock.now += 30_000
+    cam.tick()
+    assert not device.opened and not camera_controls(transport)
+    if cancel:
+        cam.stop_for_session_end()
+    device.permission = decision
+    cam.tick()
+    assert bool(device.opened) == (decision and not cancel)
+    assert not camera_controls(transport)  # camera-on follows the first frame
+    if not decision:
+        assert cam.message == REASON_PERMISSION

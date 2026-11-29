@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..clock import monotonic_ms
+from ..platform_support import camera_source
 
 
 def gst():
@@ -23,7 +24,10 @@ class Segment:
 
 
 class GstCamera:
-    def __init__(self, directory: Path, *, source="v4l2src"):
+    def __init__(self, directory: Path, *, source=None):
+        source = source or camera_source()
+        if source is None:
+            raise RuntimeError("No camera capture backend for this platform")
         Gst = self.Gst = gst()
         # Both branches share this camera and clock. Only the small RGB branch
         # drops stale samples. Dropping encoded buffers would damage a fragment.
@@ -40,7 +44,7 @@ class GstCamera:
         camera = self.pipeline.get_by_name("camera")
         if source == "v4l2src":
             camera.set_property("device", os.environ.get("ENCORE_CAMERA_DEVICE", "/dev/video0"))
-        else:  # test source, using the same caps, clock and file sinks
+        elif source == "videotestsrc":
             camera.set_property("is-live", True)
         self.ring = self.pipeline.get_by_name("ring")
         self.ring.set_property("location", str(directory / "%08d.webm"))

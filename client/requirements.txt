@@ -1,5 +1,6 @@
 # PyGObject (gi) and GStreamer come from the system packages; see client/README.md.
 PySide6==6.8.3
+pyobjc-framework-AVFoundation>=10; sys_platform == "darwin"
 # Used by the anchor test to validate against contracts/schema.
 jsonschema>=4.18,<5
 # Streaming conversion for microphones that expose their native PCM format.

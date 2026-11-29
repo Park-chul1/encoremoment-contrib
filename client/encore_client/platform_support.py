@@ -15,9 +15,21 @@ def _name(platform: str | None) -> str:
     return platform or sys.platform
 
 
+def camera_source(platform: str | None = None) -> str | None:
+    name = _name(platform)
+    if name == "darwin":
+        return "avfvideosrc"
+    if name.startswith("linux"):
+        return "v4l2src"
+    return None
+
+
 def desktop_capture(platform: str | None = None) -> bool:
-    """The audience-camera recorder (``clips/recorder.py``) uses GStreamer ``v4l2src``: Linux only."""
-    return _name(platform).startswith("linux")
+    return camera_source(platform) is not None
+
+
+def needs_media_permission(platform: str | None = None) -> bool:
+    return _name(platform) == "darwin"
 
 
 def native_microphone_format(platform: str | None = None) -> bool:
@@ -50,7 +62,7 @@ def camera_unavailable_reason(platform: str | None = None) -> str | None:
     """Why the camera cannot record on this OS, or None where it can."""
     if desktop_capture(platform):
         return None
-    return f"not supported on {os_label(platform)} yet; the recorder needs Linux V4L2"
+    return f"not supported on {os_label(platform)} yet; camera capture is available on Linux and macOS"
 
 
 def screen_capture_unavailable_reason(platform: str | None = None, environ=None) -> str | None:

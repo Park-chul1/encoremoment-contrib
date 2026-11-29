@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..clock import monotonic_ms
+from ..platform_support import needs_media_permission
+from ..sensing.permissions import MacCapturePermission
 from ..sensing.live_mic import LiveMicrophone, QtAudioInput
 from ..sensing.wav_mic import WavMicrophone
 from ..session.contract import AUDIO_RATE
@@ -62,6 +64,7 @@ class BenchWindow(QMainWindow):
         self.local: LocalServer | None = None
         self.source: WavMicrophone | LiveMicrophone | None = None
         self.qt_input: QtAudioInput | None = None
+        self.mic_permission = MacCapturePermission("microphone") if needs_media_permission() else None
         self.recording: bytes = b""
         self.audio_path: Path | None = None
         self.error = ""
@@ -106,6 +109,8 @@ class BenchWindow(QMainWindow):
             self.device_box.addItem(dev.description(), dev)
             if dev.id() == default.id():
                 self.device_box.setCurrentIndex(self.device_box.count() - 1)
+        if self.mic_permission and not self.device_box.count():
+            self.device_box.addItem("Default microphone")  # resolve after authorization
         has_mic = self.device_box.count() > 0
         self.mic_radio.setEnabled(has_mic)
         self.mic_radio.setToolTip("" if has_mic else "No microphone found")
@@ -279,7 +284,10 @@ class BenchWindow(QMainWindow):
         else:
             self.source = LiveMicrophone(self.session, clock=self._clock)
             try:  # check the device now; it starts recording once connected
-                self.qt_input = QtAudioInput(self.source, self.device_box.currentData())
+                self.qt_input = QtAudioInput(self.source, self.device_box.currentData(),
+                                             defer=self.mic_permission is not None)
+                if self.mic_permission:
+                    self.session.microphone_on_start = False  # _begin enables it after consent
             except RuntimeError as exc:
                 self.error = str(exc)
                 self.session = None
@@ -297,6 +305,19 @@ class BenchWindow(QMainWindow):
 
     def _begin(self) -> None:
         """Connected: tell the server what is "playing", then let audio flow."""
+        if self.qt_input is not None and self.mic_permission is not None:
+            try:
+                granted = self.mic_permission.check()
+            except RuntimeError as exc:
+                self.error = str(exc)
+                self.stop()
+                return
+            if granted is None:
+                return
+            if not granted:
+                self.error = "Allow microphone access in System Settings → Privacy & Security."
+                self.stop()
+                return
         self._began = True
         self._origin = self._clock()
         self.plot.reset(self._origin, self.plot.triggers, self.plot.note)
@@ -309,6 +330,8 @@ class BenchWindow(QMainWindow):
         if self.qt_input is not None:
             try:
                 self.qt_input.start()
+                if self.mic_permission:
+                    self.session.set_sensor("microphone", True)
             except RuntimeError as exc:
                 self.error = str(exc)
                 self.stop()

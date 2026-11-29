@@ -163,7 +163,7 @@ def main(argv=None):
         from .ui.workspace import Workspace
         app = QApplication.instance() or QApplication(sys.argv[:1])
         recorder_factory = None
-        from .platform_support import camera_unavailable_reason, desktop_capture
+        from .platform_support import camera_unavailable_reason, desktop_capture, needs_media_permission
         if scenario is None and desktop_capture():
             from .clips.recorder import DesktopRecorder
             recorder_factory = DesktopRecorder
@@ -226,8 +226,10 @@ def main(argv=None):
             from .sensing.live_mic import LiveMicrophone, QtAudioInput
             source = LiveMicrophone(session, player=None if args.no_player else win.player, keep_s=0,
                                     on_pcm=workspace.feed_audio if workspace.recorder else None)
+            from .sensing.permissions import MacCapturePermission
+            permission = MacCapturePermission("microphone") if needs_media_permission() else None
             try:
-                qt_mic = QtAudioInput(source)  # opens only when microphone sensing is enabled
+                qt_mic = QtAudioInput(source, defer=permission is not None)
             except (RuntimeError, ImportError) as exc:
                 session.microphone_on_start = maker.microphone_on_start = False
                 workspace.sensing.setText(f"Microphone unavailable: {exc}")
@@ -239,7 +241,8 @@ def main(argv=None):
                     "Enable camera to record and share audience frames."
                     + (" Times are seconds since Start." if mic_clock else ""))
                 workspace.sensing.setWordWrap(True)
-                workspace.add_microphone(MicrophoneSwitch(session, qt_mic, source=qt_mic.device.description()))
+                name = qt_mic.device.description() if qt_mic.device is not None else "default microphone"
+                workspace.add_microphone(MicrophoneSwitch(session, qt_mic, source=name, permission=permission))
                 from .sensing.aec_mode import AecMode
                 workspace.add_echo_control(AecMode(session, source))
         app.aboutToQuit.connect(workspace.shutdown)

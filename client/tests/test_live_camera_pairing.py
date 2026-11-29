@@ -71,6 +71,7 @@ def test_half_second_reads_still_pair_every_chunk_with_a_frame_from_its_span(tmp
     session._on_open()
     session.set_sensor("microphone", True)
     recorder = DesktopRecorder(tmp_path / "index.json", session,
+                               permission_check=lambda: True,
                                camera_factory=lambda _directory: Camera(clock), clock=clock)
     camera = CameraControl(recorder, session, lambda: True, clock=clock)
     session.camera_frame = recorder.latest_face  # as Workspace._new_recorder wires it

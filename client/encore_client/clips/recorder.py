@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..clock import monotonic_ms
+from ..platform_support import needs_media_permission
+from ..sensing.permissions import MacCapturePermission
 from ..session.contract import clip_windows
 from ..ui.formatting import format_ms
 from .capture import GstCamera, Segment
@@ -75,11 +77,16 @@ class Job:
 
 class DesktopRecorder:
     def __init__(self, index_path, session, *, may_commit=None, camera_factory=GstCamera,
+                 permission_check=None,
                  clock=monotonic_ms, budget_bytes=BUDGET_BYTES):
         self.index = Path(index_path).resolve()
         self.session = session
         self.may_commit = may_commit or (lambda _clip: True)
         self.camera_factory = camera_factory
+        self.permission_granted = permission_check
+        if self.permission_granted is None:
+            self.permission_granted = (MacCapturePermission("camera").check if needs_media_permission()
+                                       else self._v4l2_permission)
         self.clock = clock
         self.budget = budget_bytes
         self.listener = self.camera = self.directory = self.generation = self.face = None
@@ -100,7 +107,8 @@ class DesktopRecorder:
     def set_listener(self, listener):
         self.listener = listener
 
-    def permission_granted(self):
+    @staticmethod
+    def _v4l2_permission():
         device = Path(os.environ.get("ENCORE_CAMERA_DEVICE", "/dev/video0"))
         # A missing/busy device is an open failure, not an OS permission denial.
         return not device.exists() or os.access(device, os.R_OK | os.W_OK)

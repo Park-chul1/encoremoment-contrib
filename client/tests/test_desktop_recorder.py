@@ -45,6 +45,7 @@ def rig(tmp, budget=1024 * 1024):
     now = [100_000]
     session = Session()
     device = DesktopRecorder(tmp / "index.json", session,
+                             permission_check=lambda: True,
                              camera_factory=lambda directory: Source(directory, lambda: now[0]),
                              clock=lambda: now[0], budget_bytes=budget)
     control = CameraControl(device, session, lambda: True)
@@ -181,7 +182,8 @@ def test_native_camera_audio_clip_decodes_and_persists(tmp_path, monkeypatch, ca
         monkeypatch.setattr(Gst, "parse_launch", compressed_camera)
     session = Session()
     index = tmp_path / "native.json"
-    dev = DesktopRecorder(index, session, camera_factory=lambda d: GstCamera(d, source="videotestsrc"))
+    dev = DesktopRecorder(index, session, permission_check=lambda: True,
+                          camera_factory=lambda d: GstCamera(d, source="videotestsrc"))
     ctl = CameraControl(dev, session, lambda: True)
     ctl.enable()
     try:

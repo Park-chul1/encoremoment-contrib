@@ -30,13 +30,18 @@ ACTIVE = STARTED  # started, not ended
 
 
 class MicrophoneSwitch:
-    def __init__(self, session, device: CaptureDevice | None = None, *, source: str = "microphone") -> None:
+    def __init__(self, session, device: CaptureDevice | None = None, *, source: str = "microphone",
+                 permission=None) -> None:
         """``device``: the capture device to open and close (``QtAudioInput``);
         None for a stand-in such as ``WavMicrophone``, which already stops
         sending while the sensor is off. ``source`` names it in the status text.
         """
         self.session = session
         self.device = device
+        self.permission = permission
+        self.waiting_permission = False
+        if permission is not None:
+            session.request_microphone = self.turn_on
         self.source = source
         self.device_running = False
         self.error: str | None = None
@@ -56,6 +61,8 @@ class MicrophoneSwitch:
         return self.session.state in ACTIVE
 
     def status_text(self) -> str:
+        if self.waiting_permission:
+            return "Waiting for macOS microphone permission."
         if self.error:
             return f"⚠️ Microphone error: {self.error} (off)"
         if self.session.state is Conn.IDLE:
@@ -70,15 +77,20 @@ class MicrophoneSwitch:
                 f"(generation {self.generation})")
 
     def button_text(self) -> str:
+        if self.waiting_permission:
+            return "Cancel microphone request"
         return "Turn microphone off" if self.enabled else "Turn microphone on"
 
     # ---- user actions -------------------------------------------------------------
 
     def toggle(self) -> bool:
-        return self.turn_off() if self.enabled else self.turn_on()
+        return self.turn_off() if self.enabled or self.waiting_permission else self.turn_on()
 
     def turn_off(self) -> bool:
         """Close the device first, then tell the server (new generation)."""
+        if self.waiting_permission:
+            self.waiting_permission = False
+            return True
         if not self.enabled or not self.can_toggle:
             return False
         self._stop_device()
@@ -90,6 +102,19 @@ class MicrophoneSwitch:
         cannot open leaves the microphone off and shows the error."""
         if self.enabled or not self.can_toggle:
             return False
+        if self.permission is not None:
+            self.error = None
+            try:
+                granted = self.permission.check()
+            except RuntimeError as exc:
+                self.waiting_permission = False
+                self.error = str(exc)
+                return False
+            self.waiting_permission = granted is None
+            if not granted:
+                if granted is False:
+                    self.error = "Allow microphone access in System Settings → Privacy & Security."
+                return False
         if not self._start_device():
             return False
         self.session.set_sensor("microphone", True)
@@ -99,6 +124,10 @@ class MicrophoneSwitch:
         """Follow a new session after End (R11). The device is closed until
         that session turns its microphone on; an old device error is cleared."""
         self._stop_device()
+        self.waiting_permission = False
+        if self.permission is not None:
+            self.session.request_microphone = None
+            session.request_microphone = self.turn_on
         self.session = session
         self.error = None
 
@@ -109,6 +138,12 @@ class MicrophoneSwitch:
         it off. The device is open exactly while the session is active and
         the microphone is on.
         """
+        if self.waiting_permission:
+            if self.can_toggle:
+                self.turn_on()
+            else:
+                self.waiting_permission = False
+            return
         want = self.enabled and self.can_toggle
         if want and not self.device_running and self.error is None:
             if not self._start_device():
