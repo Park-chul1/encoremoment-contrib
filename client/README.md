@@ -49,12 +49,35 @@ python3 -m venv --system-site-packages .venv   # system site packages provide Py
 |---|---|---|
 | Live microphone (`--mic`) | Qt at 16 kHz | Native format, resampled with soxr (Qt's 16 kHz path lost ~27% of the audio, #40) |
 | Microphone read period | 100 ms (Qt buffer; 500 ms reads sent each chunk ~350 ms late) | Qt buffer 500 ms; read period not measured |
-| Audience-camera recorder and clips | GStreamer `v4l2src` | Not available; the camera panel says so |
+| Audience-camera recorder and clips | GStreamer `v4l2src` | GStreamer `avfvideosrc` (default AVFoundation camera) |
 | Screen recording for clips (Record screen) | GStreamer `ximagesrc`, X11 sessions only (not Wayland) | Not available; the Screen switch says so |
 | Content player (GStreamer) | Yes | Not set up; use `--no-player` |
 | Session, highlights, saved clips, test bench | Yes | Yes |
 
-macOS setup that has been used: Python 3.12 (`PySide6==6.8.3` has no wheel for 3.13+), `brew install ffmpeg`, then `python3.12 -m venv .venv` and the install below. On a MacBook Air (2026-11-24) the client tests gave 247 passed, 1 failed (the restart window test, fixed with this table), 12 skipped: ten need PyGObject/GStreamer, one ffmpeg, one the GStreamer WebRTC echo plugins.
+### macOS webcam and microphone
+
+In Terminal, run these commands from the checkout with a native Python 3.12 environment.
+The PyGObject installation puts the GStreamer bindings in the same interpreter as PySide6.
+
+```sh
+brew install python@3.12 gstreamer gobject-introspection pkg-config cairo ffmpeg
+python3.12 -m venv .venv
+.venv/bin/python -m pip install PyGObject -r client/requirements.txt
+.venv/bin/python -c 'import gi, AVFoundation; gi.require_version("Gst", "1.0"); from gi.repository import Gst; Gst.init(None); assert Gst.ElementFactory.find("avfvideosrc"), "Missing GStreamer applemedia plugin"'
+```
+
+For the project server, run `bash client/tab-demo/run-live.sh` and keep that terminal open.
+In a second Terminal in the checkout:
+
+```sh
+PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --server ws://127.0.0.1:8765
+```
+
+For an inference service already running on this Mac, use its loopback WebSocket address instead.
+Click **Start session** to authorize the microphone, then **Enable camera** to authorize the webcam.
+If access was denied, enable the launching application in **System Settings → Privacy & Security → Camera / Microphone** and relaunch it.
+A packaged macOS app also needs `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` in its Info.plist.
+To check both paths, trigger a reaction and play the saved WebM with sound in **Saved clips**.
 
 ## Run
 
