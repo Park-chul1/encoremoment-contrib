@@ -1,7 +1,8 @@
 # EM-11: YAMNet against AST on a larger FSD50K evaluation
 
-Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results.
-Section 7 describes a third notebook that fine-tunes YAMNet and measures it the same way.
+Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results of the
+comparison. Section 7 describes a third notebook that fine-tunes YAMNet, and has the results of its final
+run: `yamnet-head` is better than the server's YAMNet by the bar set before the run, `yamnet-full` is not.
 
 `docs/em-11-evaluation.md` measured the server's detector (YAMNet, `detector-v3`) on 280 FSD50K eval
 clips. Laughter recall is weak there (13 of 40). This comparison asks three questions on a much
@@ -234,9 +235,10 @@ eval audio. All tables below come from those runs' `report.json`.
 
 **Checks.**
 
-- Both notebooks' first runs finished every stage (`run.json`: complete, nothing failed). For the
-  re-run only `report.json` and `report.md` were kept; its score files are dated from the first run,
-  so the models and scores are the same ones.
+- Both notebooks' first runs finished every stage (`run.json`: complete, nothing failed). Of the
+  re-run only `report.json` and `report.md` were looked at. Their records of the score files (commit,
+  finish time, and the SHA-256 of every model behind them) are identical to the first run's, so the
+  models and scores are the same ones.
 - YAMNet scored the same in all three runs: its AP, its levels, and the two server replays
   (`yamnet@dev`, `yamnet@v3`) are identical.
 - The re-run changed no AP. It moved four levels, all of them of the fine-tuned models: head
@@ -357,7 +359,8 @@ and 11 points above the dev share. For `yamnet-full` it is below on every reacti
 to 46 points (applause). Two possible causes, neither tested: (a) the dev levels come from the five
 fold models one at a time, while the eval scores are their average, which pulls high scores down;
 (b) FSD50K dev clips of one uploader may lie in several folds, so the out-of-fold dev scores may be
-optimistic.
+optimistic. The final run (section 7) removes both: the final model scores eval alone, and an
+uploader's clips are all in one fold.
 
 ### What this says
 
@@ -419,8 +422,9 @@ pinned TF Hub model.
 
 **Training clips.**
 
-- The comparison's dev clips (section 2), split into 5 folds: each group is shuffled with seed 11
-  and dealt out in turn, so every fold holds an even share of every group.
+- The comparison's dev clips (section 2), split into 5 folds. In the runs of section 6 each group was
+  shuffled with seed 11 and dealt out in turn; since the final run (below) an uploader's clips stay
+  in one fold.
 - More FSD50K dev clips that the comparison does not use, from the pinned mirror: every one with a
   reaction label, and 3 000 without (seed 11). The dev groups already hold every eligible scream,
   gasp, cheering and shout clip, so the extra positives are laughter and applause beyond the
@@ -433,17 +437,18 @@ random speech or music training clip at +10 or 0 dB, as the eval's playback stre
 labels whole clips, so a clip's score for a reaction is its highest patch score, and the loss is
 binary cross-entropy on that, with positives weighted up for the rarer reactions (at most 10 times).
 Adam with learning rate 1e-3 (head) or 5e-5 (full), batches of 32, at most 30 (head) or 12 (full)
-epochs. Every 10th training clip of each group is held out, and the epoch with the best mean AP on
-those is kept. Epoch 0 is YAMNet as published, so a model that does not improve stays as published.
+epochs. A tenth of the training clips of each group is held out, and the epoch with the best mean AP
+on those is kept. Epoch 0 is YAMNet as published, so a model that does not improve stays as published.
 Training stops after 4 epochs without improvement. These settings were fixed before any result.
 
 **Measured the same way.** Fold k's model scores only fold k's dev clips, so every dev clip is scored
 by a model that never trained on it, and the levels come from those scores with section 3's rule.
-Eval clips are scored by the average of the 5 fold models and replayed through `ServerSession` as in
-section 3. The report puts `yamnet-head@dev` and `yamnet-full@dev` beside `yamnet@dev` and
-`yamnet@v3`, with the bootstrap and McNemar tests against YAMNet. Windows are keyed by their audio,
-so a window of pure digital silence is the same window in dev and eval streams; it keeps its eval
-score (the analysis is given the eval files first).
+In the runs of section 6, eval clips were scored by the average of the 5 fold models; in the final run
+the final model scores them. They are replayed through `ServerSession` as in section 3. The report
+puts `yamnet-head@dev` and `yamnet-full@dev` beside `yamnet@dev` and `yamnet@v3`, with the bootstrap
+and McNemar tests against YAMNet. Windows are keyed by their audio, so a window of pure digital
+silence is the same window in dev and eval streams; it keeps its eval score (the analysis is given
+the eval files first).
 
 **Levels above .9 (added after the first run).** The first full run of notebook 3 (2026-11-28,
 commit `b026d47`) chose its levels from .01 to .9, as notebook 2 did. The fine-tuned models'
@@ -457,11 +462,129 @@ its models and score files and only redoes the analysis. In that re-run YAMNet's
 change (gasp: .85 finds the same dev clips as .9 with more false opens, and .8 opens 12 % of breath and
 cough clips). The results are in section 6.
 
+**Final run: the models to try on the server (2026-11-29, commit `0ac5e52`).** The runs of section 6 could not
+say whether the fine-tuned models' levels hold: eval was scored by an average of five models, while the
+server runs one, and a fold model could be tested on clips by people it trained on. One run now trains
+the final models, compares them with the server's YAMNet and writes them as the server loads them.
+
+1. *Folds by uploader.* FSD50K's metadata (`FSD50K.metadata.zip`, Zenodo 4060432, pinned MD5) says who
+   uploaded each dev clip; `uploaders` turns that into a number per uploader and drops the names. All
+   clips of an uploader are in one fold, and the groups are spread over the folds as evenly as that
+   allows (`results/folds.json` has the counts). A fold's model trains on none of its uploaders' clips,
+   the extra clips included, and the clips that choose its epoch are by other uploaders than the ones it
+   trains on. FSD50K's eval clips are by uploaders who are not in dev, so dev and eval now differ in the
+   same way. The 10 fold models are trained again; models of earlier runs are not reused.
+2. *Final models.* `models/VARIANT-final.h5` trains on every dev clip and every extra clip, with nothing
+   held out, for the median of the five fold models' best epochs. It scores the eval clips. Its levels
+   come from the fold models' dev scores, as before.
+3. *Levels at detector-v3's false-open budget.* detector-v3's scream and gasp levels allow more false
+   opens than the 10 % rule, and its laughter level fewer, so `@dev` and `yamnet@v3` are not on equal
+   terms. `yamnet-head@v3budget` and `yamnet-full@v3budget` use another level for laughter, scream and
+   gasp: the one that finds the most dev clips while neither the worst other group nor the total number
+   of false opens on dev is higher than YAMNet's at detector-v3's level. Eval clips play no part in the
+   choice. The candidate reactions keep their dev levels.
+4. *Comparison.* The report's first table puts each final model at those levels beside the server today,
+   on the eval clips through `ServerSession`: found, clips only one of the two finds (exact McNemar),
+   false events, found over playback and delay. Section 7 of the report gives, for every configuration,
+   the same counts on dev and on eval (on whole clips, without `ServerSession`), and those of each fold
+   model alone (`--single`): whether the levels carry over to new uploaders, and to the final model.
+   `results/clip-scores.npz` has every clip's scores by every model, so later questions about levels
+   need no new run.
+5. *Export.* `export/yamnet-VARIANT.tar.gz` is a SavedModel with the TF Hub YAMNet's interface. The
+   server's own `YamnetModel` loads it in the notebook, and its scores on 200 real analysis windows must
+   be within 0.001 of the weights' (`results/export-VARIANT.json`, with the digest the server logs).
+
+The bar was set before the run: a final model is better than the server today if, at detector-v3's
+budget, it finds significantly more laughter (McNemar p < .05) and not significantly fewer screams or
+gasps, with no more false events of any of the three reactions.
+
+### Results of the final run
+
+Every stage finished (`run.json`: complete, nothing failed; about 2.1 hours, with YAMNet's score file and
+timing reused). `check` passed (largest score difference 6.9e-6) and both exports passed (at most 1.4e-6
+from the weights). The final models trained on 6 758 clips, the head for 14 epochs (folds: 12, 14, 13, 15,
+22) and the full model for 9 (folds: 10, 9, 1, 10, 5). YAMNet's own numbers (AP, levels, `yamnet@v3`) are
+the ones of section 6.
+
+Eval clips, clean, through `ServerSession`, at detector-v3's false-open budget. *False events*: that
+reaction on speech, music, breath-and-cough and everyday recordings (26.0 hours).
+
+| | Level | Found today | Found | Only it / only today | p | False events today | False events |
+|---|---|---|---|---|---|---|---|
+| `yamnet-head` laughter | 0.85 | 104/236 (44 %) | 135/236 (57 %) | +33 / −2 | < .0001 | 98 | 74 |
+| `yamnet-head` scream | 0.85 | 78/113 (69 %) | 74/113 (65 %) | +8 / −12 | .50 | 113 | 55 |
+| `yamnet-head` gasp | 0.6 | 22/43 (51 %) | 27/43 (63 %) | +9 / −4 | .27 | 215 | 175 |
+| `yamnet-full` laughter | 0.9 | 104/236 (44 %) | 154/236 (65 %) | +58 / −8 | < .0001 | 98 | **132** |
+| `yamnet-full` scream | 0.7 | 78/113 (69 %) | 84/113 (74 %) | +14 / −8 | .29 | 113 | **189** |
+| `yamnet-full` gasp | 0.275 | 22/43 (51 %) | 21/43 (49 %) | +7 / −8 | 1.0 | 215 | 56 |
+
+**Against the bar.** `yamnet-head` passes: significantly more laughter, screams and gasps not
+significantly fewer, fewer false events of all three. `yamnet-full` fails: more false laughter and more
+false screams than today.
+
+**`yamnet-head` against R2's targets.** 57 %, 65 % and 63 % found (targets 30, 45 and 50 %); 0.26 false
+laughter, scream or gasp events per minute of speech and 0.03 of music (target: at most 1; the server
+today: 0.23 and 0.03; section 6's 0.25 and 0.11 also count the candidate reactions); median delay 1.34, 0.82 and 0.59 s (target: at most 1.5 s).
+
+**Over playback** it finds more laughter in all four conditions (355 of 944 against 224); gasps barely
+change (31 of 172 against 30).
+
+**What `yamnet-head` does not improve.**
+
+- Screams: four fewer of 113 found (not significant). Over speech at +10 dB it finds 35 against 45
+  (+5 / −15, p = .04, not corrected for the 15 comparisons of this kind). Over the other three playback
+  conditions the differences are −3, +1 and +2.
+- Speech: the fewer false events come from everyday sounds (267 → 164 events of the three reactions) and
+  from breath and cough (132 → 109). On speech there are 30 instead of 26: laughter 6 → 13, gasp 12 → 15,
+  scream 8 → 2.
+- Gasp against breathing: 26 % of the breath-and-cough clips still open gasp (28 % today).
+
+**Do the levels carry over?** For `yamnet-head`, as well as YAMNet's own do. Found on dev → on eval:
+laughter 58 → 57 %, scream 79 → 65 % (YAMNet 81 → 69 %), gasp 54 → 63 %; the final model is inside the
+range of the five fold models alone (laughter 51–57 %, scream 63–77 %, gasp 53–67 %), and opens on as
+many other clips as YAMNet at its level (laughter 69 and 69) or fewer. For `yamnet-full` what it finds
+carries over (65 → 65 %, 75 → 74 %, 51 → 49 %), but how many other clips it opens on does not follow from
+its fold models (laughter 116 against 88 on average, scream 160 against 108, gasp 50 against 152), and those
+differ widely from each other (laughter found 43–69 %). The gap of section 6 is gone, so it probably came
+from the shared uploaders, the average of five models, or both.
+
+**What `yamnet-full` shows.** It ranks best on clean curated clips (laughter 0.781, gasp 0.457, cheering
+0.776), and finds the most over playback (laughter 466 of 944, screams 238 of 452 against 121). With the
+everyday clips as negatives it is no better than the head on laughter (0.599 against 0.601) and below
+published YAMNet on screams (0.497 against 0.520) and applause (0.622 against 0.742). Stricter levels could
+lower its false events, but choosing them now would be choosing on the eval clips.
+
+**The model on file.** `export/yamnet-head.tar.gz`: SavedModel
+`google/yamnet/1@sha256:1068ab4bbaac638f`, full digest
+`1068ab4bbaac638f3b1ab93300fb31d644948c8091d6e0ef0b3dd238dc5635a7` (recomputed from the downloaded file,
+equal to `export-head.json`). The server's published YAMNet is `c59c5744e1b92942`.
+
+**Trying the final model on the server.** The server loads any folder of that form:
+`python -m encore_server --model yamnet --yamnet-path FOLDER`. Uploading the folder alone is not enough:
+
+- The levels. The fine-tuned scores are much higher than the published model's, so at today's levels the
+  head model opens far too often: laughter at 0.25 on 46 % of the eval speech clips (1 % for YAMNet),
+  scream at 0.2 on 11 %, gasp at 0.3 on 10 % (whole clips, `results/clip-scores.npz`). Two places hold
+  levels: `DetectorConfig` (detector-v3), and `TabRules` (`server/encore_server/fusion.py`), which decides
+  laughter instead of `DetectorConfig` whenever the face model is loaded, so always under
+  `deploy/start-server.sh`: 0.25 alone, or 0.10 with a smile. **The measurements above replay without the
+  face model, so they do not cover the smile rule.** On dev, the
+  false-open budget of YAMNet at 0.10 gives 0.6 for the head model (243 of 300 found, against 201); the
+  smile rule itself can only be tried live.
+- The bundle. `deploy/start-server.sh` takes the one SavedModel under `models/tfhub/` and checks
+  `reports/model-sha256.txt`, so the folder replaces the published one there and the manifest and its
+  digest are made again.
+
+FSD50K clips keep their Freesound licences; some are CC-BY-NC or Sampling+. Whether a model trained on
+them may be used is to be settled before it serves anyone outside the team.
+
 **Limits.**
 
-- The eval scores come from an average of 5 models; the server would run one. A model trained on
-  every dev clip is the next step only if the result is worth it, and its levels would come from
-  these out-of-fold scores.
+- The eval clips have been looked at in every run, so they are not a fresh test set. Nothing is chosen
+  on them, but the decision to train final models came from their results, and so does the choice of
+  `yamnet-head` over `yamnet-full`.
+- A final model's levels come from its fold models' scores, not its own: it has no dev clips left to be
+  measured on. Section 7 of the report shows whether that holds on eval.
 - Section 3's limits hold: FSD50K recordings, not an audience in a living room, and labels per clip.
 - If extra clips cannot be fetched, training goes on without them; `results/run.json` says so, and
   a later run trains those models again.
@@ -471,33 +594,40 @@ cough clips). The results are in section 6.
 1. Import the notebook as in section 5. Settings: Accelerator *GPU T4 x2*; Internet *On*;
    Environment *Pin to original environment*.
 2. Add Input → Your Work → notebook 1's **full** output (the version notebook 2 used). Optional:
-   also attach notebook 2's output of the same data. Its `banks/yamnet.npz` and
-   `timing/yamnet-cpu2.json` are reused, which saves about 2 hours.
-3. Save Version → *Save & Run All (Commit)*. The preflight takes about 15 minutes: the check, then
-   every stage on a few clips (extra clips, folds, one epoch per variant on 2 folds, scoring, the
-   analysis). A full run takes about 4 to 5 hours, less with notebook 2's output.
-4. Download `results/report.md`, `results/report.json`, `results/training.json` (each fold's
-   epochs and validation AP) and `results/check.json`.
+   also attach notebook 2's output of the same data, or an earlier output of this notebook. Its
+   `banks/yamnet.npz` and `timing/yamnet-cpu2.json` are reused, which saves about an hour.
+3. Save Version → *Save & Run All (Commit)*. The preflight takes less than 15 minutes: the check, then
+   every stage on a few clips (extra clips, folds, one epoch per variant on 2 folds and for the final
+   models, the export, scoring, the analysis). A full run took about 2.1 hours (2026-11-29, YAMNet's score
+   file reused; without it, add about an hour).
+4. Download `results/report.md`, `results/report.json`, `results/run.json` (what was reused, and what
+   failed), `results/training.json` (each model's epochs and validation AP), `results/check.json`,
+   `results/folds.json`, `results/export-*.json` and `results/clip-scores.npz`, and the two models in
+   `export/`.
 
-To redo only the analysis (as after the levels change above), also attach the earlier notebook 3
-run's output. Its 10 models and score files are reused; the check, the preflight and the analysis run
-again (the analysis took about half an hour the first time). The extra clips are only fetched again when
-a model still has to be trained.
+To redo only the analysis, also attach the earlier run's output. Its 12 models and score files are
+reused when they were made with the same folds; the check, the preflight, the export and the analysis run
+again. The extra clips are only fetched again when a model still has to be trained.
 
 Notebook 2's rules hold here too. After `PREFLIGHT PASSED` the notebook always finishes. A run that
 did not complete continues when its output is attached. Models are reused only when they were made
-from the same prepared data with the extra clips, and score files only with the very models that
-made them. `server/tests/test_em11_finetune.py` tests the clip choice, folds, training audio and
-command line without TensorFlow. `server/tests/test_em11_notebooks.py` runs notebook 3 cell by cell
-with stand-ins, as it does notebook 2.
+from the same prepared data and folds with the extra clips (a final model only with the fold models
+its epochs came from), and score files only with the very models that made them.
+`server/tests/test_em11_finetune.py` tests the clip choice, folds, training audio and command line
+without TensorFlow; training and the export itself run only on Kaggle, first in the preflight.
+`server/tests/test_em11_notebooks.py` runs notebook 3 cell by cell with stand-ins, as it does notebook 2.
 
 ```bash
 python server/tools/em11_finetune.py code --out CODE
 python server/tools/em11_finetune.py check --data DATA --code CODE --out results/check.json
 python server/tools/em11_finetune.py extra --data DATA --out EXTRA
-python server/tools/em11_finetune.py folds --data DATA --out folds
-python server/tools/em11_finetune.py train --data DATA --code CODE --extra EXTRA --variant head --fold 0 --out models/head-0.h5 --device cuda:0
+python server/tools/em11_finetune.py uploaders --out uploaders.json
+python server/tools/em11_finetune.py folds --data DATA --uploaders uploaders.json --out folds
+python server/tools/em11_finetune.py train --data DATA --code CODE --extra EXTRA --uploaders uploaders.json --variant head --fold 0 --out models/head-0.h5 --device cuda:0
+python server/tools/em11_finetune.py train --data DATA --code CODE --extra EXTRA --uploaders uploaders.json --variant head --all --epochs-from models/head-0.json,models/head-1.json,models/head-2.json,models/head-3.json,models/head-4.json --out models/head-final.h5 --device cuda:0
+python server/tools/em11_finetune.py export --data DATA --code CODE --weights models/head-final.h5 --out yamnet-head --report results/export-head.json
 python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-0.h5 --sets dev --selection folds/fold-0.json --device cuda:0 --out banks/head-dev-0.npz
-python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-0.h5,models/head-1.h5,models/head-2.h5,models/head-3.h5,models/head-4.h5 --sets curated,mixed,everyday --device cuda:0 --out banks/head-eval-0.npz
-python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=banks/head-eval-0.npz,banks/head-dev-0.npz,banks/head-dev-1.npz,banks/head-dev-2.npz,banks/head-dev-3.npz,banks/head-dev-4.npz --timing timing/yamnet-cpu2.json --out results
+python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-0.h5 --sets curated,everyday --device cuda:0 --out banks/head-single-0.npz
+python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-final.h5 --sets curated,mixed,everyday --device cuda:0 --out banks/head-eval-0.npz
+python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=banks/head-eval-0.npz,banks/head-dev-0.npz,banks/head-dev-1.npz,banks/head-dev-2.npz,banks/head-dev-3.npz,banks/head-dev-4.npz --single yamnet-head=banks/head-single-0.npz,banks/head-single-1.npz,banks/head-single-2.npz,banks/head-single-3.npz,banks/head-single-4.npz --timing timing/yamnet-cpu2.json --out results
 ```

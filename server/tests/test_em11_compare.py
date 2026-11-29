@@ -405,6 +405,67 @@ def test_levels_reach_above_point_nine_for_models_that_score_high():
     assert {r["level"]: r["allowed"] for r in chosen["scan"]}[.9] is False
 
 
+def _scores(**rows):
+    """'split/fname' -> reaction scores, from 'split/fname'={reaction: score}."""
+    return {k: np.array([v.get(r, 0.0) for r in core.REACTIONS], np.float32) for k, v in rows.items()}
+
+
+def test_levels_at_detector_v3s_budget_find_more_than_the_ten_percent_rule_allows():
+    groups = {g: [] for g in core.GROUPS}
+    groups.update(laughter=[f"l{i}" for i in range(10)], speech=[f"s{i}" for i in range(10)])
+    sel = {"dev": {"groups": groups}}
+    labels = {f"dev/l{i}": ["Laughter"] for i in range(10)} | {f"dev/s{i}": ["Speech"] for i in range(10)}
+    # YAMNet at detector-v3's .25: laughter opens on 2 of 10 speech clips (20 %) and finds 4 of 10.
+    base = _scores(**{f"dev/l{i}": {"laughter": .3 if i < 4 else .1} for i in range(10)},
+                   **{f"dev/s{i}": {"laughter": .3 if i < 2 else 0, "scream": 1.0 if i < 2 else 0} for i in range(10)})
+    # A fine-tuned model that scores 6 laughter clips high, one at .6 and one at .3, and 2 speech clips at .92.
+    dev = _scores(**{f"dev/l{i}": {"laughter": .95 if i < 6 else .6 if i == 6 else .3} for i in range(10)},
+                  **{f"dev/s{i}": {"laughter": .92 if i < 2 else .4 if i == 2 else 0, "scream": 1.0 if i < 2 else 0} for i in range(10)})
+    got = analysis.budget_levels(dev, base, sel, labels)
+    assert got["laughter"]["level"] == .6 and got["laughter"]["chosen"]["found"] == 7
+    assert got["laughter"]["chosen"]["false_opens"] == 2  # the same as YAMNet's budget, and no more
+    assert got["laughter"]["budget"]["false_opens"] == 2 and got["laughter"]["budget"]["worst_false"] == .2
+    assert got["laughter"]["budget"]["found"] == 4
+    # The 10 % rule cannot use that level: it stays above both speech clips.
+    assert analysis.choose_levels(dev, sel, labels)["laughter"]["chosen"]["found"] == 6
+    # A budget that nothing meets (YAMNet opens no speech clip, the tuned model always does): never.
+    clean = {k: np.zeros_like(v) for k, v in base.items()}
+    tuned = {k: v.copy() for k, v in dev.items()}
+    for i in range(2):
+        tuned[f"dev/s{i}"][core.REACTIONS.index("scream")] = .999
+    assert analysis.budget_levels(tuned, clean, sel, labels)["scream"]["level"] == analysis.NEVER
+    assert analysis.budget_levels(tuned, clean, sel, labels)["scream"]["chosen"] is None
+
+
+def test_transfer_reports_dev_average_and_single_models_at_the_dev_level():
+    groups = {g: [] for g in core.GROUPS}
+    groups.update(laughter=["a", "b", "c"], speech=["d", "e"])
+    sel = {"eval": {"groups": groups, core.EVERYDAY: ["f", "g"]}, "dev": {"groups": {}}}
+    labels = {"eval/a": ["Laughter"], "eval/b": ["Laughter"], "eval/c": ["Laughter", "Screaming"],
+              "eval/d": ["Speech"], "eval/e": ["Speech", "Laughter"], "eval/f": ["Dog"], "eval/g": ["Dog"]}
+    def scored(*laugh):
+        return _scores(**{f"eval/{f}": {"laughter": s} for f, s in zip("abcdefg", laugh)})
+
+    levels = {"yamnet-head@dev": {r: {"level": .5, "chosen": {"level": .5, "found": 9, "of": 10, "worst_false": 0.0,
+                                                          "worst_group": None, "false_opens": 0, "allowed": True}} for r in core.REACTIONS}}
+    single = {"yamnet-head": [scored(.9, .9, .2, .9, .9, 0, 0), scored(.1, .9, .9, 0, 0, .9, 0)]}
+    out = analysis.transfer(levels, {"yamnet-head": scored(.9, .9, .9, .9, 0, 0, 0)}, single, sel, labels)
+    laugh = out["yamnet-head@dev"]["laughter"]
+    assert laugh["dev"]["found"] == 9 and laugh["level"] == .5
+    # The average: a, b, c found; d opens (speech 1 of 1, e carries Laughter and does not count).
+    assert (laugh["eval"]["found"], laugh["eval"]["of"], laugh["eval"]["worst_group"], laugh["eval"]["worst_false"]) == (3, 3, "speech", 1.0)
+    # Each single model alone: a+b, and b+c with one everyday clip of two.
+    assert [(x["found"], x["worst_group"], x["worst_false"]) for x in laugh["single"]] == [(2, "speech", 1.0), (2, core.EVERYDAY, .5)]
+    assert "single" not in analysis.transfer(levels, {"yamnet-head": scored(*[0] * 7)}, {}, sel, labels)["yamnet-head@dev"]["laughter"]
+    # Another configuration of the same model: its own level and only the reactions it has levels for.
+    low = {"yamnet-head@v3budget": {"laughter": {"level": .15, "chosen": None}}}
+    out = analysis.transfer(low, {"yamnet-head": scored(.9, .2, .1, 0, 0, .2, .2)}, single, sel, labels)
+    assert set(out["yamnet-head@v3budget"]) == {"laughter"}
+    laugh = out["yamnet-head@v3budget"]["laughter"]
+    assert (laugh["eval"]["found"], laugh["eval"]["worst_group"], laugh["eval"]["false_opens"]) == (2, core.EVERYDAY, 2)
+    assert [x["found"] for x in laugh["single"]] == [3, 2]
+
+
 # ---- the whole analysis -------------------------------------------------------------------
 
 def test_analysis_through_serversession(tmp_path):
@@ -477,6 +538,69 @@ def test_analysis_through_serversession(tmp_path):
     assert core.main(argv) == 0
     again = json.loads((tmp_path / "out2" / "report.json").read_text())
     assert again["server"] == json.loads(json.dumps(result["server"])) and again["levels"] == json.loads(json.dumps(result["levels"]))
+
+
+def test_analysis_of_a_fine_tuned_variant_adds_the_single_model_and_budget_checks(tmp_path, monkeypatch):
+    monkeypatch.setitem(SCRIPT, "yamnet-head", {"laughter": {"laughter": .95}, "cheering": {"cheering": .6, "applause": .6},
+                                                "speech": {"laughter": .05}})
+    monkeypatch.setitem(SCRIPT, "head-single-1", {"laughter": {"laughter": .5}, "speech": {"laughter": .05}})
+    folder = make_data(tmp_path / "data")
+    banks = tmp_path / "banks"
+    scripted_bank(banks / "yamnet.npz", folder, "yamnet")
+    scripted_bank(banks / "head.npz", folder, "yamnet-head")
+    scripted_bank(banks / "s0.npz", folder, "yamnet-head")
+    scripted_bank(banks / "s1.npz", folder, "head-single-1")
+    timing = tmp_path / "timing.json"
+    timing.write_text(json.dumps({"variant": "yamnet", "device": "cpu", "threads": 2, "precision": "fp32",
+                                  "median_ms": 4.0, "p90_ms": 4.0, "scorer": {"gpu": None}}))
+
+    def run(*more):
+        argv = ["analyze", "--data", str(folder), "--out", str(tmp_path / "out"), "--workers", "1",
+                "--bank", f"yamnet={banks / 'yamnet.npz'}", "--bank", f"yamnet-head={banks / 'head.npz'}",
+                "--timing", str(timing), *more]
+        assert core.main(argv) == 0
+        return json.loads((tmp_path / "out" / "report.json").read_text())
+
+    result = run("--single", f"yamnet-head={banks / 's0.npz'},{banks / 's1.npz'}")
+    assert set(result["server"]) == {"yamnet@dev", "yamnet@v3", "yamnet-head@dev", "yamnet-head@v3budget"}
+    laugh = result["transfer"]["yamnet-head@dev"]["laughter"]
+    assert laugh["level"] == .95 and [x["found"] for x in laugh["single"]] == [2, 0] and laugh["eval"]["found"] == 2
+    assert "single" not in result["transfer"]["yamnet@dev"]["laughter"]
+    assert set(result["transfer"]) == {"yamnet@dev", "yamnet-head@dev", "yamnet@v3", "yamnet-head@v3budget"}
+    assert set(result["transfer"]["yamnet@v3"]) == set(core.PRODUCT) and result["transfer"]["yamnet@v3"]["laughter"]["level"] == .25
+    assert [x["found"] for x in result["transfer"]["yamnet-head@v3budget"]["laughter"]["single"]] == [2, 0]
+    budget = result["budget"]["yamnet-head"]
+    assert budget["laughter"]["level"] == .95 and budget["laughter"]["budget"]["level"] == .25
+    assert set(result["mcnemar_v3"]) == {"yamnet@dev", "yamnet-head@dev", "yamnet-head@v3budget"}
+    assert result["mcnemar_v3"]["yamnet-head@v3budget"]["laughter"]["p"] <= 1.0
+    text = (tmp_path / "out" / "report.md").read_text()
+    for part in ("`@v3budget`", "Against the server today", "## 7. Dev levels on the eval clips", "Eval, fold models",
+                 "## Fine-tuned models against the server today"):
+        assert part in text
+    row = next(line for line in text.splitlines() if line.startswith("| yamnet-head | laughter | 0.95 |"))
+    v3, tuned = (result["server"][c] for c in ("yamnet@v3", "yamnet-head@v3budget"))
+    n = v3["found"]["laughter"]["n"]
+    assert f"| {v3['found']['laughter']['k']}/{n} (" in row and f"| {tuned['found']['laughter']['k']}/{n} (" in row
+    assert len(row.split("|")) == 15
+    assert "| yamnet-head | gasp |" in text and "| yamnet-head | cheering | " not in text.split("## 1.")[0]
+
+    with np.load(tmp_path / "out" / "clip-scores.npz") as z:  # every clip's scores, for later questions
+        assert z["models"].tolist() == ["yamnet", "yamnet-head", "yamnet-head-fold-0", "yamnet-head-fold-1"]
+        keys, scores = z["keys"].tolist(), z["scores"]
+        assert scores.shape == (4, len(keys), len(core.REACTIONS)) and z["reactions"].tolist() == list(core.REACTIONS)
+        clip = keys.index(f"eval/{sorted(tuned['found']['laughter']['found_fnames'])[0]}")
+        laugh = core.REACTIONS.index("laughter")
+        assert scores[1, clip, laugh] == pytest.approx(.95) and scores[3, clip, laugh] == pytest.approx(.5)
+        dev = [i for i, k in enumerate(keys) if k.startswith("dev/")]
+        assert dev and np.isnan(scores[2, dev]).all() and not np.isnan(scores[1, dev]).any()
+    assert run()["transfer"]["yamnet-head@dev"]["laughter"].get("single") is None  # without --single only the average
+
+    # A single-model file that does not cover the eval windows is named instead of failing on a key.
+    core.save_bank(banks / "empty.npz", [], np.zeros((0, 6), np.float32), {"variant": "yamnet-ft"})
+    with pytest.raises(SystemExit, match="empty.npz"):
+        run("--single", f"yamnet-head={banks / 'empty.npz'}")
+    with pytest.raises(SystemExit, match="--single"):
+        run("--single", f"yamnet={banks / 's0.npz'}")
 
 
 def test_a_preflight_run_goes_through_every_stage_on_a_few_clips(tmp_path, monkeypatch):
