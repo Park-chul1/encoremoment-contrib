@@ -324,12 +324,12 @@ class FinetuneStand(Stand):
             self.ran.append(("score", a.out.name, None, a.selection.name if a.selection else None))
             return 0
         if a.cmd == "analyze":
-            for spec in a.bank:
+            for spec in (*a.bank, *a.single):
                 assert all(Path(f).exists() for f in spec.split("=", 1)[1].split(",")), spec
             a.out.mkdir(parents=True, exist_ok=True)
             (a.out / "report.md").write_text("# report\n")
-            self.ran.append(("analyze", {s.split("=")[0]: [Path(f).stem for f in s.split("=", 1)[1].split(",")]
-                                         for s in a.bank}, bool(a.selection)))
+            stems = lambda specs: {s.split("=")[0]: [Path(f).stem for f in s.split("=", 1)[1].split(",")] for s in specs}  # noqa: E731
+            self.ran.append(("analyze", stems(a.bank), bool(a.selection), stems(a.single)))
             return 0
         return super()._handle(a)
 
@@ -357,7 +357,8 @@ class FinetuneStand(Stand):
 
 
 VARIANTS = ("head", "full")
-TUNED_BANKS = [f"{v}-{part}" for v in VARIANTS for part in ("eval-0", "eval-1", *(f"dev-{k}" for k in range(5)))]
+TUNED_BANKS = [f"{v}-{part}" for v in VARIANTS
+               for part in ("eval-0", "eval-1", *(f"{p}-{k}" for p in ("dev", "single") for k in range(5)))]
 
 
 def run_finetune(tmp_path, monkeypatch, fail=(), earlier=None):
@@ -415,9 +416,11 @@ def test_finetune_notebook_checks_and_preflights_then_trains_scores_and_compares
     assert {r[1]: (r[2], r[3]) for r in preflight if r[0] == "score"} == {
         "yamnet.npz": (None, "selection.json"),
         **{f"{v}-eval-0.npz": ([f"{v}-0", f"{v}-1"], "selection.json") for v in VARIANTS},
-        **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(2)}}
+        **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(2)},
+        **{f"{v}-single-{k}.npz": ([f"{v}-{k}"], "selection.json") for v in VARIANTS for k in range(2)}}
     assert [r for r in preflight if r[0] == "analyze"] == [("analyze", {
-        "yamnet": ["yamnet"], **{f"yamnet-{v}": [f"{v}-eval-0", f"{v}-dev-0", f"{v}-dev-1"] for v in VARIANTS}}, True)]
+        "yamnet": ["yamnet"], **{f"yamnet-{v}": [f"{v}-eval-0", f"{v}-dev-0", f"{v}-dev-1"] for v in VARIANTS}}, True,
+        {f"yamnet-{v}": [f"{v}-single-0", f"{v}-single-1"] for v in VARIANTS})]
 
     assert ("extra", None) in main
     assert sorted(r[1:] for r in main if r[0] == "train") == sorted(
@@ -425,9 +428,14 @@ def test_finetune_notebook_checks_and_preflights_then_trains_scores_and_compares
     assert {r[1]: (r[2], r[3]) for r in main if r[0] == "score"} == {
         "yamnet.npz": (None, None),
         **{f"{v}-eval-{g}.npz": ([f"{v}-{k}" for k in range(5)], None) for v in VARIANTS for g in range(2)},
-        **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(5)}}
+        **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(5)},
+        **{f"{v}-single-{k}.npz": ([f"{v}-{k}"], None) for v in VARIANTS for k in range(5)}}
     assert main[-1] == ("analyze", {"yamnet": ["yamnet"], **{
-        f"yamnet-{v}": [f"{v}-eval-0", f"{v}-eval-1", *(f"{v}-dev-{k}" for k in range(5))] for v in VARIANTS}}, False)
+        f"yamnet-{v}": [f"{v}-eval-0", f"{v}-eval-1", *(f"{v}-dev-{k}" for k in range(5))] for v in VARIANTS}}, False,
+        {f"yamnet-{v}": [f"{v}-single-{k}" for k in range(5)] for v in VARIANTS})
+    for f in (work / "banks").glob("*-single-*.npz"):
+        with np.load(f) as z:  # the eval clips played alone: no mixes, no dev clips
+            assert json.loads(str(z["meta"]))["sets"] == ["curated", "everyday"]
     assert sorted(f.stem for f in (work / "models").glob("*.h5")) == sorted(f"{v}-{k}" for v in VARIANTS for k in range(5))
     assert set(json.loads((work / "results/training.json").read_text())) == {f"{v}-{k}" for v in VARIANTS for k in range(5)}
     assert json.loads((work / "results/run.json").read_text())["complete"] is True
@@ -452,16 +460,22 @@ def test_finetune_notebook_reuses_only_models_and_scores_that_belong_together(tm
              selection="/kaggle/working/folds/fold-2.json")
         bank(folder / "banks/full-dev-3.npz", "yamnet-ft", scorer=weights([folder / "models/full-3.h5"]),
              selection="/kaggle/working/folds/fold-3.json")
+        single = ["curated", "everyday"]
+        bank(folder / "banks/head-single-0.npz", "yamnet-ft", scorer=weights(heads[:1]), sets=single)
+        bank(folder / "banks/head-single-1.npz", "yamnet-ft", scorer=weights(heads[:1]), sets=single)  # another fold's model
+        bank(folder / "banks/head-single-2.npz", "yamnet-ft", scorer=weights(heads[2:3]), sets=["curated"])  # other clips
+        bank(folder / "banks/head-single-3.npz", "yamnet-ft", scorer=weights(heads[3:4]), sets=single,
+             selection="/kaggle/working/preflight/selection.json")  # the preflight's
         (folder / "timing/yamnet-cpu2.json").write_text("{}")
 
     ns, stand, work = run_finetune(tmp_path, monkeypatch, earlier=earlier)
 
     assert set(ns["REUSED"]) == ({f"{v}-{k}.h5" for v in VARIANTS for k in range(5)} - {"full-3.h5"}) | {
-        "yamnet.npz", "head-eval-0.npz", "head-dev-1.npz", "yamnet-cpu2.json"}
+        "yamnet.npz", "head-eval-0.npz", "head-dev-1.npz", "head-single-0.npz", "yamnet-cpu2.json"}
     _, main = split_run(stand)
     assert [r[1] for r in main if r[0] == "train"] == ["full-3"] and ("extra", None) in main
     assert sorted(r[1] for r in main if r[0] == "score") == sorted(
-        f"{b}.npz" for b in TUNED_BANKS if b not in ("head-eval-0", "head-dev-1"))
+        f"{b}.npz" for b in TUNED_BANKS if b not in ("head-eval-0", "head-dev-1", "head-single-0"))
     assert not any(r[0] == "timing" for r in main)
     assert main[-1][0] == "analyze" and json.loads((work / "results/run.json").read_text())["complete"] is True
     log = capsys.readouterr().out
@@ -471,7 +485,10 @@ def test_finetune_notebook_reuses_only_models_and_scores_that_belong_together(tm
 @pytest.mark.parametrize("fail, failed, without_extra", [
     # one fold fails: that variant's eval scores and the fold's dev scores cannot run; the other variant is compared
     (["head-2"], {"train-head-2": "exit 1", "head-eval-0": "not run: needs head-2.h5", "head-eval-1": "not run: needs head-2.h5",
-                  "head-dev-2": "not run: needs head-2.h5", "analyze yamnet-head": "left out: needs"}, False),
+                  "head-dev-2": "not run: needs head-2.h5", "head-single-2": "not run: needs head-2.h5",
+                  "analyze yamnet-head": "left out: needs"}, False),
+    # one fold's model alone cannot score the eval clips: that variant is still compared, without the check
+    (["full-single-4"], {"full-single-4": "exit 1"}, False),
     # the extra clips cannot be fetched: training goes on without them, and the run says so
     (["em11-extra"], {"extra": "CalledProcessError"}, True),
 ])
@@ -484,6 +501,8 @@ def test_a_finetune_stage_that_fails_after_the_preflight_still_lets_the_notebook
     _, main = split_run(stand)
     assert all(r[4] is not without_extra for r in main if r[0] == "train")
     assert main[-1][0] == "analyze" and ("yamnet-head" in main[-1][1]) is ("head-2" not in fail)
+    assert set(main[-1][3]) == {"yamnet-head", "yamnet-full"} - (
+        {"yamnet-head"} if "head-2" in fail else {"yamnet-full"} if "full-single-4" in fail else set())
     run = json.loads((work / "results/run.json").read_text())
     assert run["complete"] is False and set(run["failed"]) == set(failed)
     assert "RUN INCOMPLETE" in capsys.readouterr().out

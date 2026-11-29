@@ -140,31 +140,85 @@ def opens(score, level):
     return round(float(score), 3) >= level
 
 
+def open_counts(scores: dict[str, np.ndarray], split: str, groups: dict, labels: dict, r: str, level: float) -> dict:
+    """One reaction at one level, on whole clips: how many of its own clips open it, and per other group
+    how many open it among those that do not carry its label. ``worst`` is the unrounded worst share."""
+    i = core.REACTIONS.index(r)
+    hit = sum(opens(scores[f"{split}/{f}"][i], level) for f in groups.get(r, []))
+    opened, share = {}, {}
+    for g, ids in groups.items():
+        if g == r:
+            continue
+        neg = [f for f in ids if r not in core.reactions_of(labels[f"{split}/{f}"])]
+        if neg:
+            opened[g] = int(sum(opens(scores[f"{split}/{f}"][i], level) for f in neg))
+            share[g] = opened[g] / len(neg)
+    worst = max(share, key=share.get) if share else None
+    return {"level": level, "found": int(hit), "of": len(groups.get(r, [])), "worst": share[worst] if worst else 0.0,
+            "worst_group": worst, "false_opens": sum(opened.values()),
+            "allowed": all(v <= MAX_FALSE for v in share.values())}
+
+
+def _row(c: dict) -> dict:
+    """What the report keeps of open_counts."""
+    return {"level": c["level"], "found": c["found"], "of": c["of"], "worst_false": round(c["worst"], 3),
+            "worst_group": c["worst_group"], "false_opens": c["false_opens"], "allowed": c["allowed"]}
+
+
+def _best(rows: list[dict]) -> dict | None:
+    """Ties as em11_eval.choose: most found, then fewest false opens, then the highest level."""
+    return max(rows, key=lambda x: (x["found"], -x["false_opens"], x["level"])) if rows else None
+
+
 def choose_levels(dev: dict[str, np.ndarray], selection: dict, labels: dict) -> dict:
-    """Per reaction: the dev-chosen level and the scan behind it (module docstring, question 2).
-    Ties as em11_eval.choose: most found, then fewest false opens, then the highest level."""
+    """Per reaction: the dev-chosen level and the scan behind it (module docstring, question 2)."""
     groups = selection["dev"]["groups"]
     out = {}
-    for i, r in enumerate(core.REACTIONS):
-        rows = []
-        for level in LEVELS:
-            hit = sum(opens(dev[f"dev/{f}"][i], level) for f in groups.get(r, []))
-            opened, share = {}, {}
-            for g, ids in groups.items():
-                if g == r:
-                    continue
-                neg = [f for f in ids if r not in core.reactions_of(labels[f"dev/{f}"])]
-                if neg:
-                    opened[g] = int(sum(opens(dev[f"dev/{f}"][i], level) for f in neg))
-                    share[g] = opened[g] / len(neg)
-            worst = max(share, key=share.get) if share else None
-            rows.append({"level": level, "found": int(hit), "of": len(groups.get(r, [])),
-                         "worst_false": round(share[worst], 3) if worst else 0.0, "worst_group": worst,
-                         "false_opens": sum(opened.values()),
-                         "allowed": all(v <= MAX_FALSE for v in share.values())})
-        allowed = [x for x in rows if x["allowed"]]
-        best = max(allowed, key=lambda x: (x["found"], -x["false_opens"], x["level"])) if allowed else None
-        out[r] = {"level": best["level"] if best else NEVER, "chosen": best, "scan": rows}
+    for r in core.REACTIONS:
+        counts = [open_counts(dev, "dev", groups, labels, r, level) for level in LEVELS]
+        best = _best([c for c in counts if c["allowed"]])
+        out[r] = {"level": best["level"] if best else NEVER, "chosen": _row(best) if best else None,
+                  "scan": [_row(c) for c in counts]}
+    return out
+
+
+def budget_levels(dev: dict[str, np.ndarray], base_dev: dict[str, np.ndarray], selection: dict, labels: dict) -> dict:
+    """Levels for the server's reactions at detector-v3's own false-open budget, chosen on dev clips: the
+    level that finds most while the worst other group and the total false opens are no higher than
+    YAMNet's (``base_dev``) at detector-v3's level. That budget is larger than the 10 % rule of
+    choose_levels for scream and gasp and smaller for laughter, so at its dev levels a model is not
+    compared with the server on equal terms."""
+    groups = selection["dev"]["groups"]
+    out = {}
+    for r, level in DetectorConfig().trigger.items():
+        b = open_counts(base_dev, "dev", groups, labels, r, level)
+        counts = [open_counts(dev, "dev", groups, labels, r, x) for x in LEVELS]
+        best = _best([c for c in counts if c["worst"] <= b["worst"] and c["false_opens"] <= b["false_opens"]])
+        out[r] = {"level": best["level"] if best else NEVER, "chosen": _row(best) if best else None, "budget": _row(b)}
+    return out
+
+
+def eval_groups(selection: dict) -> dict:
+    """The eval groups of open_counts, with the everyday clips as one of them (dev has them already)."""
+    return dict(selection["eval"]["groups"]) | {core.EVERYDAY: selection["eval"].get(core.EVERYDAY, [])}
+
+
+def transfer(settings: dict, eval_scores: dict, single: dict, selection: dict, labels: dict) -> dict:
+    """How levels chosen on dev carry over to the eval clips, on whole clips (no ServerSession). Per
+    configuration (``MODEL@LEVELS`` -> reaction -> ``level`` and the dev counts at it, ``chosen``): the same
+    counts on the eval clips, and, for a fine-tuned model, each fold model alone (``single``: model -> one
+    score table per fold)."""
+    groups = eval_groups(selection)
+    out = {}
+    for config, per in settings.items():
+        name = config.split("@")[0]
+        out[config] = {}
+        for r, x in per.items():
+            entry = {"level": x["level"], "dev": x["chosen"],
+                     "eval": _row(open_counts(eval_scores[name], "eval", groups, labels, r, x["level"]))}
+            if name in single:
+                entry["single"] = [_row(open_counts(s, "eval", groups, labels, r, x["level"])) for s in single[name]]
+            out[config][r] = entry
     return out
 
 
@@ -373,11 +427,22 @@ def report(result: dict) -> str:
             cells.append(f"{c['level']:g} ({c['found']}/{c['of']} dev, worst other {c['worst_false']:.0%} {c['worst_group']})"
                          if c else "never")
         lines.append(f"| {r} | " + " | ".join(cells) + " |")
+    if result.get("budget"):
+        tuned = list(result["budget"])
+        lines += ["\n### Levels at detector-v3's false-open budget (dev)\n",
+                  "`@v3budget` in section 3: per reaction of the server, the level that finds most dev clips while the worst other "
+                  "group and the total false opens are no higher than YAMNet's at detector-v3's level (for scream and gasp the "
+                  "10 % rule above is stricter than that, for laughter looser). The candidates keep their dev levels.\n",
+                  "| Reaction | YAMNet at detector-v3's level | " + " | ".join(tuned) + " |", "|---|---|" + "---|" * len(tuned)]
+        fmt = lambda c: f"{c['level']:g} ({c['found']}/{c['of']} dev, worst other {c['worst_false']:.1%} {c['worst_group']}, {c['false_opens']} false)"  # noqa: E731
+        for r in result["budget"][tuned[0]]:
+            b = [result["budget"][n][r] for n in tuned]
+            lines.append(f"| {r} | {fmt(b[0]['budget'])} | " + " | ".join(fmt(x["chosen"]) if x["chosen"] else "never" for x in b) + " |")
     s = result["server"]
     cfgs = list(s)
     lines += ["\n## 3. Eval clips through ServerSession at those levels\n",
               "`yamnet@v3` is the server today (detector-v3 levels for laughter, scream and gasp; YAMNet's dev levels for "
-              "the candidates). p: exact McNemar test against `yamnet@dev` on the same clips.\n",
+              "the candidates). `@v3budget`: section 2. p: exact McNemar test against `yamnet@dev` on the same clips.\n",
               "### Found, clean\n", "| Reaction | " + " | ".join(cfgs) + " |", "|---|" + "---|" * len(cfgs)]
     for r in core.REACTIONS:
         cells = []
@@ -386,6 +451,14 @@ def report(result: dict) -> str:
             p = result["mcnemar"].get(c, {}).get(r)
             cells.append(_pct(f["k"], f["n"]) + (f" p={p['p']}" if p and f["n"] else ""))
         lines.append(f"| {r} | " + " | ".join(cells) + " |")
+    if result.get("mcnemar_v3"):
+        rest = [c for c in cfgs if c in result["mcnemar_v3"]]
+        lines += ["\n### Against the server today (`yamnet@v3`), clean\n",
+                  "Clips only that configuration finds / only `yamnet@v3` finds, with the exact McNemar p.\n",
+                  "| Reaction | " + " | ".join(rest) + " |", "|---|" + "---|" * len(rest)]
+        for r in core.PRODUCT:
+            lines.append(f"| {r} | " + " | ".join(
+                f"+{x['only_b']} / −{x['only_a']} p={x['p']}" for x in (result["mcnemar_v3"][c][r] for c in rest)) + " |")
     lines += ["\n### Found over playback (+10 dB / 0 dB)\n", "| Reaction | Playback | " + " | ".join(cfgs) + " |",
               "|---|---|" + "---|" * len(cfgs)]
     for r in core.REACTIONS:
@@ -432,6 +505,28 @@ def report(result: dict) -> str:
         lines += ["\n## 6. Sanity check: detector-v3 on the original 280 clips\n",
                   f"em11_eval.py on this machine against the committed rows: {y['rows']} rows, "
                   f"{y['mismatch_count']} differ ({y['model']}). Differences: {y['mismatches'][:10]}"]
+    if result.get("transfer"):
+        lines += ["\n## 7. Dev levels on the eval clips (whole clips, no ServerSession)\n",
+                  "Each configuration's levels: the share of dev clips found (the worst other group; how many clips of other "
+                  "groups open in all), then the same on the eval clips. For a fine-tuned model *eval, average* is the mean of the "
+                  "fold models (what sections 1 and 3 use) and *eval, single models* is each fold model alone: the mean over the "
+                  "fold models and, for the share found, the range. Dev clips were scored by one fold model each, so the single "
+                  "models are the fair comparison with dev.\n",
+                  "| Configuration | Reaction | Level | Dev | Eval, average | Eval, single models |", "|---|---|---|---|---|---|"]
+        share = lambda c: (f"{100 * c['found'] / c['of']:.0f}% ({c['worst_false']:.0%} {c['worst_group']}; "  # noqa: E731
+                           f"{c['false_opens']} false)") if c["of"] else "—"
+        for config, per in result["transfer"].items():
+            for r, e in per.items():
+                if not e["dev"]:
+                    lines.append(f"| {config} | {r} | never | | | |")
+                    continue
+                one = ""
+                if e.get("single"):
+                    f = [100 * c["found"] / c["of"] for c in e["single"] if c["of"]]
+                    worst, false = (statistics.mean(c[k] for c in e["single"]) for k in ("worst_false", "false_opens"))
+                    one = (f"{statistics.mean(f):.0f}%, {min(f):.0f}–{max(f):.0f}% (worst other {worst:.0%}; {false:.0f} false)"
+                           if f else "—")
+                lines.append(f"| {config} | {r} | {e['level']:g} | {share(e['dev'])} | {share(e['eval'])} | {one} |")
     lines += ["\n## Run details\n", "| Bank | Rows | Model seconds | Per second | Precision | Device |", "|---|---|---|---|---|---|"]
     for name, metas in result["banks"].items():
         for b in metas:
@@ -459,14 +554,23 @@ def charged_latency(timing: list[dict]) -> dict[str, float]:
     return out
 
 
-def _parse_banks(items: list[str]) -> dict[str, list[Path]]:
+def _parse_banks(items: list[str], option: str = "--bank", names=core.VARIANTS + core.TUNED) -> dict[str, list[Path]]:
     out = {}
     for item in items:
         name, _, files = item.partition("=")
-        if name not in core.VARIANTS + core.TUNED or not files:
-            raise SystemExit(f"--bank {item!r}: use VARIANT=FILE[,FILE...] with VARIANT one of {core.VARIANTS + core.TUNED}")
+        if name not in names or not files:
+            raise SystemExit(f"{option} {item!r}: use VARIANT=FILE[,FILE...] with VARIANT one of {names}")
         out[name] = [Path(f) for f in files.split(",")]
     return out
+
+
+def _eval_scores_of(table: dict, keys: dict[str, list[str]], what: str) -> dict[str, np.ndarray]:
+    """clip_max of one score table on the eval clips; a file that lacks windows is named."""
+    wanted = {k: v for k, v in keys.items() if k.startswith("eval/")}
+    lacking = sum(w not in table for ws in wanted.values() for w in ws)
+    if lacking:
+        raise SystemExit(f"{what}: {lacking} of the eval windows are not in it (score curated,everyday)")
+    return clip_max(wanted, table)
 
 
 def analyze(args) -> dict:
@@ -484,18 +588,25 @@ def analyze(args) -> dict:
 
     clip_scores, levels = {}, {}
     keys = clip_window_keys(clips, selection, ["curated", "dev", "everyday"]) if set(tables) - {"ast-clip"} else {}
+    dev_scores = {}
     for name, table in tables.items():
-        if name == "ast-clip":
-            clip_scores[name] = table
-            dev = {k: v for k, v in table.items() if k.startswith("dev/")}
-        else:
-            clip_scores[name] = clip_max(keys, table)
-            dev = {k: v for k, v in clip_scores[name].items() if k.startswith("dev/")}
+        clip_scores[name] = table if name == "ast-clip" else clip_max(keys, table)
+        dev = dev_scores[name] = {k: v for k, v in clip_scores[name].items() if k.startswith("dev/")}
         levels[name] = choose_levels(dev, selection, labels)
         print(f"{name}: levels " + ", ".join(f"{r} {levels[name][r]['level']:g}" for r in core.REACTIONS), file=sys.stderr)
     eval_scores = {n: {k: v for k, v in t.items() if k.startswith("eval/")} for n, t in clip_scores.items()}
     base = "yamnet" if "yamnet" in tables else next(iter(tables))
     free = thresholdless(eval_scores, selection, labels, base)
+    single = {name: [_eval_scores_of(core.load_bank(f)[0], keys, f"--single {f}") for f in files]
+              for name, files in _parse_banks(getattr(args, "single", None) or [], "--single", core.TUNED).items()
+              if name in tables}
+    budgets = ({name: budget_levels(dev_scores[name], dev_scores["yamnet"], selection, labels) for name in core.TUNED if name in tables}
+               if "yamnet" in tables else {})
+    settings = {f"{name}@dev": levels[name] for name in tables}
+    if budgets:  # detector-v3's levels, and the fine-tuned models' at its budget: the server's reactions only
+        settings["yamnet@v3"] = {r: {"level": b["budget"]["level"], "chosen": b["budget"]} for r, b in next(iter(budgets.values())).items()}
+        settings |= {f"{name}@v3budget": b for name, b in budgets.items()}
+    carried = transfer(settings, eval_scores, single, selection, labels)
 
     configs = {}
     for name, table in tables.items():
@@ -508,19 +619,27 @@ def analyze(args) -> dict:
             v3 = DetectorConfig().trigger
             configs["yamnet@v3"] = {"table": table, "levels": dev_levels | v3, "latency_ms": latency.get(name, 0.0),
                                     "model_name": model_name}
+        if name in budgets:
+            configs[f"{name}@v3budget"] = {"table": table, "levels": dev_levels | {r: b["level"] for r, b in budgets[name].items()},
+                                           "latency_ms": latency.get(name, 0.0), "model_name": model_name}
     rows = replay(configs, clips, selection, args.workers)
     server = summarize(rows, labels)
-    tests = {}
-    base_cfg = f"{base}@dev"
-    for c in configs:
-        if c == base_cfg or base_cfg not in server:
-            continue
-        tests[c] = {}
-        for r in core.REACTIONS:
-            a = {x["fname"]: r in x["opened"] for x in rows if x["config"] == base_cfg and x["condition"] == "clean" and x["group"] == r}
-            b = {x["fname"]: r in x["opened"] for x in rows if x["config"] == c and x["condition"] == "clean" and x["group"] == r}
-            common = sorted(set(a) & set(b))
-            tests[c][r] = mcnemar([a[f] for f in common], [b[f] for f in common])
+    def paired(against: str) -> dict:
+        """McNemar of every other configuration against one, per reaction, on the same clean clips."""
+        out = {}
+        for c in configs:
+            if c == against or against not in server:
+                continue
+            out[c] = {}
+            for r in core.REACTIONS:
+                a = {x["fname"]: r in x["opened"] for x in rows if x["config"] == against and x["condition"] == "clean" and x["group"] == r}
+                b = {x["fname"]: r in x["opened"] for x in rows if x["config"] == c and x["condition"] == "clean" and x["group"] == r}
+                common = sorted(set(a) & set(b))
+                out[c][r] = mcnemar([a[f] for f in common], [b[f] for f in common])
+        return out
+
+    tests = paired(f"{base}@dev")
+    tests_v3 = paired("yamnet@v3") if "yamnet@v3" in configs else {}
 
     checks = {}
     for item in args.check:
@@ -542,7 +661,8 @@ def analyze(args) -> dict:
                  "eval_hours": round(sum(v["samples"] for k, v in files.items() if k.startswith("eval/")) / em11.RATE / 3600, 1)},
         "banks": {n: m for n, m in metas.items()},
         "latency_ms": {c: job["latency_ms"] for c, job in configs.items()},
-        "thresholdless": free, "levels": levels, "server": server, "mcnemar": tests, "timing": timing,
+        "thresholdless": free, "levels": levels, "server": server, "mcnemar": tests, "mcnemar_v3": tests_v3,
+        "budget": budgets, "transfer": carried, "timing": timing,
         "precision_check": checks,
         "sanity": json.loads(Path(args.sanity).read_text()) if args.sanity else None,
     }

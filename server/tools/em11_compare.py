@@ -434,6 +434,9 @@ def main(argv=None) -> int:
     a.add_argument("--data", type=Path, required=True)
     a.add_argument("--bank", action="append", required=True,
                    help="VARIANT=FILE[,FILE...] (files merged in order; repeat per variant)")
+    a.add_argument("--single", action="append", default=[],
+                   help="VARIANT=FILE[,FILE...]: a fine-tuned variant's eval scores (sets curated,everyday) by each fold "
+                        "model alone, in fold order; for the dev-to-eval check")
     a.add_argument("--check", action="append", default=[], help="VARIANT=FILE: a half-precision sample to compare")
     a.add_argument("--timing", type=Path, action="append", default=[])
     a.add_argument("--sanity", type=Path, help="the JSON the sanity stage wrote")
