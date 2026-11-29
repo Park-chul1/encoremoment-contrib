@@ -87,8 +87,9 @@ def test_events_are_mapped_to_time_since_start():
     assert 2_000 <= pb["timecode_start_ms"] <= 3_500
 
 
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
 @pytest.mark.parametrize("no_player", [False, True])
-def test_live_cli_connects_microphone_to_the_selected_player(monkeypatch, no_player):
+def test_live_cli_connects_microphone_to_the_selected_player(monkeypatch, no_player, platform):
     from unittest.mock import Mock
 
     from encore_client.__main__ import main
@@ -107,10 +108,15 @@ def test_live_cli_connects_microphone_to_the_selected_player(monkeypatch, no_pla
         "encore_client.player.window": Mock(PlayerWindow=Mock(return_value=player_window)),
     }.items():
         monkeypatch.setitem(sys.modules, name, module)
+    from encore_client import platform_support
+    monkeypatch.setattr(platform_support, "_name", lambda explicit: explicit or platform)
     audio_input = Mock()
     monkeypatch.setattr(live_mic, "QtAudioInput", audio_input)
 
     assert main(["--mic", *(["--no-player"] if no_player else [])]) == 0
+    switch = workspace.add_microphone.call_args.args[0]
+    assert (switch.permission is not None) == (platform == "darwin")
+    assert audio_input.call_args.kwargs["defer"] == (platform == "darwin")
     source = audio_input.call_args.args[0]
     assert source.player is (None if no_player else player_window.player)
     assert source.aec_status == ("off" if no_player else "reference_unavailable")

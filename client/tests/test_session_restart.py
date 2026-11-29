@@ -388,7 +388,8 @@ def test_unsaved_capture_is_gone_between_sessions_and_saved_clips_stay(app, tmp_
     recorders = []
 
     def recorder_factory(index_path, session, *, may_commit):
-        recorder = DesktopRecorder(index_path, session, may_commit=may_commit, camera_factory=CameraSource)
+        recorder = DesktopRecorder(index_path, session, may_commit=may_commit, permission_check=lambda: True,
+                                   camera_factory=CameraSource)
         recorders.append(recorder)
         return recorder
 
@@ -466,6 +467,7 @@ def test_window_run_starts_a_new_session_after_end(app, server, tmp_path, monkey
 
     from encore_client.__main__ import main
     from encore_client.ui.workspace import Workspace
+    from encore_client.platform_support import desktop_capture
 
     server_app, port = server
     wav = write_wav(tmp_path / "quiet.wav", [(1, 0)])
@@ -484,8 +486,7 @@ def test_window_run_starts_a_new_session_after_end(app, server, tmp_path, monkey
                 ui_wait(app, lambda: mic.done and session.audio_sent == 2 and not session.media_pending)
                 ui_wait(app, lambda: server_app.sessions[session.session_id].view.audio_chunks == 2)
                 assert mic.session is session
-                # The app makes the clip recorder only on Linux; elsewhere there is none.
-                if sys.platform.startswith("linux"):
+                if desktop_capture():
                     assert workspace.recorder.session is session
                 else:
                     assert workspace.recorder is None

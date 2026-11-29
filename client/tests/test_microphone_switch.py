@@ -15,6 +15,9 @@ import json
 import math
 import struct
 import threading
+from unittest.mock import Mock
+
+import pytest
 
 from encore_client.sensing.live_mic import LiveMicrophone
 from encore_client.sensing.microphone import MicrophoneSwitch
@@ -317,3 +320,30 @@ def test_server_turning_off_while_a_face_inference_is_pending_adds_nothing():
         assert _events(late) == [] and s.log == []
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("decision, cancel", [(True, False), (False, False), (True, True)])
+def test_microphone_permission_precedes_capture_and_server_control(decision, cancel):
+    transport = FakeTransport("ws://test")
+    session = Session("ws://test", SID, transport_factory=lambda url: transport, microphone_on_start=True)
+    device = FakeDevice()
+    permission = Mock()
+    permission.check.return_value = None
+    switch = MicrophoneSwitch(session, device, permission=permission)
+    session.start()
+    transport.pending.append(("open", None))
+    session.poll()
+    switch.sync()
+    assert switch.waiting_permission and not switch.enabled and device.starts == 0
+    assert not controls(transport)
+    if cancel:
+        assert switch.toggle()
+    permission.check.return_value = decision
+    switch.sync()
+    assert not switch.waiting_permission
+    assert device.running == switch.enabled == (decision and not cancel)
+    assert controls(transport) == ([(True, 1)] if device.running else [])
+    if decision is False:
+        assert switch.error and switch.can_toggle
+        permission.check.return_value = True
+        assert switch.turn_on() and device.starts == 1
