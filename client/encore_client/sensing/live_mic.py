@@ -246,10 +246,18 @@ class AudioConverter:
 class QtAudioInput:
     """Reads a Qt audio input in the contract's format and feeds a LiveMicrophone."""
 
-    def __init__(self, mic: LiveMicrophone, device=None) -> None:
+    def __init__(self, mic: LiveMicrophone, device=None, *, defer=False) -> None:
+        self.mic = mic
+        self.device = device
+        self.source = self._io = None
+        if not defer:
+            self._prepare()
+
+    def _prepare(self) -> None:
         from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 
-        device = device if device is not None else QMediaDevices.defaultAudioInput()
+        mic = self.mic
+        device = self.device if self.device is not None else QMediaDevices.defaultAudioInput()
         if device.isNull():
             raise RuntimeError("no microphone found")
         fmt = QAudioFormat()
@@ -274,12 +282,10 @@ class QtAudioInput:
         self._media_devices = QMediaDevices()
         if mic.player is not None:
             self._media_devices.audioOutputsChanged.connect(self._reset_echo)
-        self.mic = mic
         self.device = device
         self.source = QAudioSource(device, fmt)
         # In device format. On Linux this is also the read period (platform_support).
         self.source.setBufferSize(fmt.bytesForDuration(microphone_buffer_ms() * 1000))
-        self._io = None
 
     def _reset_echo(self):
         from PySide6.QtMultimedia import QAudioFormat
@@ -301,6 +307,11 @@ class QtAudioInput:
         self.mic._reset_run()
 
     def start(self) -> None:
+        if self.source is None:
+            try:
+                self._prepare()
+            except ImportError as exc:
+                raise RuntimeError(f"Microphone capture unavailable: {exc}") from exc
         self._reset_echo()
         self._io = self.source.start()
         if self._io is None:
@@ -309,6 +320,8 @@ class QtAudioInput:
         self._io.readyRead.connect(self._read)
 
     def stop(self) -> None:
+        if self.source is None:
+            return
         if self._io is not None:
             self._io.readyRead.disconnect(self._read)
         self._io = None

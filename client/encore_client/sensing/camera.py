@@ -37,7 +37,7 @@ class CameraDevice(Protocol):
     Commands (control flow -> media layer):
 
     - ``permission_granted()``: whether the OS lets this app use the camera.
-      Checked before a generation is issued or anything is opened (IV-E).
+      None while the OS prompt is pending. Checked before a generation is issued (IV-E).
     - ``open(generation)``: start capture for this generation. Report
       ``on_first_frame`` when a frame has really arrived, or ``on_open_failed``.
     - ``close(generation)``: stop capture and upload, drop unsent video,
@@ -53,7 +53,7 @@ class CameraDevice(Protocol):
     """
 
     def set_listener(self, listener: "CameraControl") -> None: ...
-    def permission_granted(self) -> bool: ...
+    def permission_granted(self) -> bool | None: ...
     def open(self, generation: int) -> None: ...
     def close(self, generation: int) -> None: ...
 
@@ -82,6 +82,7 @@ class CameraControl:
         self.session_active = session_active
         self.controller = CameraController()
         self.message: str | None = None   # why the camera is off or in error, for the UI
+        self._waiting_permission = False
         self._clock = clock
         self._timeout_ms = first_frame_timeout_ms
         self._capture_generation: int | None = None   # generation the device was opened with
@@ -98,15 +99,16 @@ class CameraControl:
 
     @property
     def can_enable(self) -> bool:
-        return self.session_active() and self.state in (CameraState.OFF, CameraState.ERROR)
+        return (not self._waiting_permission and self.session_active()
+                and self.state in (CameraState.OFF, CameraState.ERROR))
 
     @property
     def show_stop_button(self) -> bool:
-        return self.controller.show_stop_button
+        return self._waiting_permission or self.controller.show_stop_button
 
     @property
     def stop_button_enabled(self) -> bool:
-        return self.controller.stop_button_enabled
+        return self._waiting_permission or self.controller.stop_button_enabled
 
     def admission_open(self, generation: int) -> bool:
         """The video admission gate. The media layer asks before capture,
@@ -122,7 +124,17 @@ class CameraControl:
             return False
         if self.state not in (CameraState.OFF, CameraState.ERROR):
             return False
-        if not self.device.permission_granted():
+        try:
+            granted = self.device.permission_granted()
+        except RuntimeError as exc:
+            self._waiting_permission = False
+            self.message = str(exc)
+            return False
+        self._waiting_permission = granted is None
+        if self._waiting_permission:
+            self.message = "Waiting for macOS camera permission."
+            return False
+        if not granted:
             self.message = REASON_PERMISSION   # "Permission denial ... keeps it off."
             return False
         if not self.controller.request_enable(True):
@@ -138,6 +150,10 @@ class CameraControl:
 
     def disable(self) -> bool:
         """``disable_camera_clicked`` / Stop (IV-E, IV-F). Returns True if stopping."""
+        if self._waiting_permission:
+            self._waiting_permission = False
+            self.message = None
+            return True
         capture_gen = self._capture_generation
         if capture_gen is None or self.state not in (CameraState.STARTING, CameraState.ON):
             return False
@@ -153,6 +169,11 @@ class CameraControl:
 
     def tick(self) -> None:
         """Call on the UI timer: turns a camera that never delivers a frame off."""
+        if self._waiting_permission:
+            if self.session_active():
+                self.enable()
+            else:
+                self.disable()
         if (self.state is CameraState.STARTING and self._opened_at_ms is not None
                 and self._clock() - self._opened_at_ms >= self._timeout_ms):
             self._fail_open(self._capture_generation, REASON_NO_FIRST_FRAME)
