@@ -389,6 +389,45 @@ def _pct(k, n):
     return f"{k}/{n} ({100 * k / n:.0f}%)" if n else "—"
 
 
+def versus_today(result: dict) -> list[str]:
+    """The fine-tuned models against the server today, per reaction of the server: on the eval clips, through
+    ServerSession, at levels with detector-v3's false-open budget on dev."""
+    s, now = result["server"], "yamnet@v3"
+    tuned = [c for c in s if c.endswith("@v3budget")]
+    if now not in s or not tuned:
+        return []
+    false = lambda c, r: sum(s[c]["false"][g]["events"].get(r, 0) for g in core.OTHER_GROUPS + (core.EVERYDAY,))  # noqa: E731
+    over = lambda c, r: [sum(x[k] for x in s[c]["found_mixed"].get(r, {}).values()) for k in ("k", "n")]  # noqa: E731
+    delay = lambda c, r: f"{d['median_s']:.2f} s" if (d := s[c]["delay"][r]) else "—"  # noqa: E731
+    lines = ["## Fine-tuned models against the server today (eval clips, through ServerSession)\n",
+             "`yamnet@v3`: the server today. `@v3budget`: a fine-tuned model at the levels section 2 gives it for detector-v3's "
+             "false-open budget. *Only it / only today*: clips one of the two finds, with the exact McNemar p. *False events*: events "
+             "of that reaction on speech, music, breath-and-cough and everyday recordings. *Over playback*: the four playback "
+             "conditions together.\n",
+             "| Model | Reaction | Level | Found today | Found | Only it / only today | p | False events today | False events | "
+             "Over playback today | Over playback | Delay today | Delay |", "|" + "---|" * 13]
+    for c in tuned:
+        name = c.split("@")[0]
+        for r in core.PRODUCT:
+            t, f, x = s[now]["found"][r], s[c]["found"][r], result["mcnemar_v3"][c][r]
+            level = result["budget"][name][r]["level"]
+            lines.append(f"| {name} | {r} | {'never' if level == NEVER else f'{level:g}'} | {_pct(t['k'], t['n'])} | {_pct(f['k'], f['n'])} | "
+                         f"+{x['only_b']} / −{x['only_a']} | {x['p']} | {false(now, r)} | {false(c, r)} | "
+                         f"{_pct(*over(now, r))} | {_pct(*over(c, r))} | {delay(now, r)} | {delay(c, r)} |")
+    return lines + [""]
+
+
+def save_clip_scores(path: Path, clip_scores: dict, single: dict) -> None:
+    """Every clip's highest window score per model (and fold model), so that a question about levels can be
+    answered later without the banks or the audio. One row per clip and reaction; NaN: not scored."""
+    tables = {name: t for name, t in clip_scores.items()}
+    tables |= {f"{name}-fold-{k}": t for name, per in single.items() for k, t in enumerate(per)}
+    keys = sorted(set().union(*(set(t) for t in tables.values())))
+    nothing = np.full(len(core.REACTIONS), np.nan, np.float32)
+    np.savez_compressed(path, keys=np.array(keys), reactions=np.array(core.REACTIONS), models=np.array(list(tables)),
+                        scores=np.stack([np.stack([np.asarray(t.get(k, nothing), np.float32) for k in keys]) for t in tables.values()]))
+
+
 def report(result: dict) -> str:
     m = result["data"]
     names = list(result["levels"])
@@ -398,9 +437,10 @@ def report(result: dict) -> str:
         f"copy used: {m['copy_used']}, sources {m['sources']}. Code: {result.get('commit') or 'see notebook log'}.",
         "Levels are chosen on dev clips; every number below is on eval clips.\n",
         *(["`yamnet-head` and `yamnet-full` are YAMNet fine-tuned on dev clips (em11_finetune.py). Each dev clip is "
-           "scored by a fold model that never trained on it, so their levels are chosen like the others'; eval clips are "
-           "scored by the average of the fold models. They are charged YAMNet's time per window.\n"]
+           "scored by a fold model that never trained on it or on its uploader, so their levels are chosen like the others'; "
+           "eval clips are scored by the final model, trained on every dev clip. They are charged YAMNet's time per window.\n"]
           if set(names) & set(core.TUNED) else []),
+        *versus_today(result),
         "## 1. Ranking without thresholds (eval, clean clips)\n",
         "Average precision (AP) per reaction. *Curated*: the reaction and living-room clips; *+ everyday*: "
         "with every other eval clip added as a negative. In brackets: 95 % interval of the difference from YAMNet.\n",
@@ -508,11 +548,11 @@ def report(result: dict) -> str:
     if result.get("transfer"):
         lines += ["\n## 7. Dev levels on the eval clips (whole clips, no ServerSession)\n",
                   "Each configuration's levels: the share of dev clips found (the worst other group; how many clips of other "
-                  "groups open in all), then the same on the eval clips. For a fine-tuned model *eval, average* is the mean of the "
-                  "fold models (what sections 1 and 3 use) and *eval, single models* is each fold model alone: the mean over the "
-                  "fold models and, for the share found, the range. Dev clips were scored by one fold model each, so the single "
-                  "models are the fair comparison with dev.\n",
-                  "| Configuration | Reaction | Level | Dev | Eval, average | Eval, single models |", "|---|---|---|---|---|---|"]
+                  "groups open in all), then the same on the eval clips. For a fine-tuned model *eval* is the final model (what "
+                  "sections 1 and 3 use) and *eval, fold models* is each fold model alone: the mean over them and, for the share "
+                  "found, the range. Dev clips were scored by the fold models, so their column says whether the levels carry over "
+                  "to new uploaders; the final model's says whether they carry over to the model itself.\n",
+                  "| Configuration | Reaction | Level | Dev | Eval | Eval, fold models |", "|---|---|---|---|---|---|"]
         share = lambda c: (f"{100 * c['found'] / c['of']:.0f}% ({c['worst_false']:.0%} {c['worst_group']}; "  # noqa: E731
                            f"{c['false_opens']} false)") if c["of"] else "—"
         for config, per in result["transfer"].items():
@@ -670,6 +710,7 @@ def analyze(args) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(result, indent=1, allow_nan=False) + "\n")
     (out / "rows.json").write_text(json.dumps(rows) + "\n")
+    save_clip_scores(out / "clip-scores.npz", clip_scores, single)
     (out / "report.md").write_text(report(result))
     print(report(result))
     return result

@@ -13,19 +13,25 @@ A reaction's score is still YAMNet's: the highest score among the reaction's cla
 training it scores exactly like it. FSD50K labels whole clips, so a clip's score for a reaction
 is its highest window score, which is also how the detector opens on a window.
 
-The comparison's dev clips are split into folds. Each fold's model trains on the other folds and
-on extra FSD50K dev clips the comparison does not use, and scores only its own fold. So every dev
-clip is scored by a model that never trained on it, and the levels are chosen from those scores
-as for any model. Eval clips are never trained on; they are scored by the average of the fold
-models.
+The comparison's dev clips are split into folds, every uploader's clips in one fold (``uploaders``).
+Each fold's model trains on the other folds and on extra FSD50K dev clips the comparison does not
+use, none of them by an uploader of its own fold, and scores only its own fold. So every dev clip is
+scored by a model that never heard it or its uploader, as FSD50K's eval clips are by any model
+trained on dev, and the levels are chosen from those scores as for any model.
+
+The final model of a variant trains on every dev clip and every extra clip, for the median of the
+fold models' best epochs. It is the one that scores the eval clips, and ``export`` writes it as a
+SavedModel the server loads in place of YAMNet. Eval clips are never trained on.
 
 Stages (each takes --help):
 
     code     fetch YAMNet's Keras code (pinned commit, checked) and its published weights
     check    that code with those weights against the TF Hub YAMNet the server runs: same scores
     extra    choose more FSD50K dev clips for training, fetch them from the mirror, convert to 16 kHz
+    uploaders  which dev clips share an uploader, from FSD50K's metadata (the names are not kept)
     folds    split the comparison's dev clips into folds: one selection file per fold
-    train    train one variant on all folds but one
+    train    train one variant on all folds but one, or (--all) on every clip
+    export   write a trained model as a SavedModel the server loads, and check it against its weights
 
 Scoring is ``em11_compare.py score --model yamnet-ft --code CODE --weights MODEL.h5[,MODEL.h5...]``;
 the comparison is ``em11_compare.py analyze`` with ``--bank yamnet-head=...`` and ``--bank yamnet-full=...``.
@@ -35,14 +41,18 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import importlib.util
 import json
 import math
 import os
 import random
+import shutil
+import statistics
 import sys
 import time
-from collections import Counter
+import zipfile
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,12 +79,16 @@ CODE = {"repo": "tensorflow/models", "commit": "c14bf9ad91962cf189f9f58db2132c06
                    "features.py": "e6cd53f81d072c7c43be4c7fff2b9dd0c5ccc7d64f2fbcfc85b44013d6d2ed5e",
                    "yamnet_class_map.csv": "cdf24d193e196d9e95912a2667051ae203e92a2ba09449218ccb40ef787c6df2"}}
 WEIGHTS_URL = "https://storage.googleapis.com/audioset/yamnet.h5"
+# FSD50K's clip metadata (Zenodo 4060432, 6.7 MB): who uploaded each dev clip.
+METADATA = {"url": "https://zenodo.org/records/4060432/files/FSD50K.metadata.zip?download=1",
+            "md5": "b9ea0c829a411c1d42adb9da539ed237", "file": "dev_clips_info_FSD50K.json"}
 WINDOW = 15_600  # samples in one analysis window (0.975 s): exactly one YAMNet patch
 CROP = 10 * em11.RATE  # audio per training clip and step
 VAL_MAX = 30 * em11.RATE  # validation clips are scored on up to their first 30 s
 HYPER = {"lr": {"head": 1e-3, "full": 5e-5}, "epochs": {"head": 30, "full": 12}, "batch": 32,
          "mix": 0.5, "patience": 4, "val_every": 10, "pos_weight_max": 10.0}
 CHECK_MAX_ABS = 0.01  # largest score difference `check` accepts between the Keras and TF Hub YAMNet
+EXPORT_MAX_ABS = 0.001  # and `export` between a SavedModel and the weights in it
 RETRY_PAUSE = 60  # seconds before `extra` asks the mirror again for the clips that failed
 
 
@@ -98,16 +112,49 @@ def extra_selection(dev_labels: dict[str, set[str]], taken: set[str], negatives:
     return {"positives": positives, "negatives": sorted(rest[:negatives], key=int)}
 
 
-def fold_of(selection: dict, folds: int = FOLDS, seed: int = core.SEED) -> dict[str, int]:
-    """Each dev clip's fold ("dev/ID" -> 0..folds-1): every group is shuffled with a fixed seed
-    and dealt out in turn, so each fold holds an even share of every group."""
-    out = {}
-    for group, ids in selection["dev"]["groups"].items():
-        order = sorted(ids, key=int)
-        random.Random(f"{seed}-fold-{group}").shuffle(order)
-        for i, fname in enumerate(order):
-            out[f"dev/{fname}"] = i % folds
-    return out
+def parts_by_uploader(clips: list[tuple[str, int]], parts: int, seed: str) -> list[int]:
+    """Each clip's part (0..parts-1), from its (stratum, uploader): an uploader's clips stay together,
+    and every stratum is spread over the parts as evenly as that allows. Uploaders go in from the one
+    with most clips (ties: an order fixed by ``seed``), each to the part where its strata are least
+    full; ties: the part with fewest clips, then the first."""
+    per: dict[int, Counter] = defaultdict(Counter)
+    for stratum, uploader in clips:
+        per[uploader][stratum] += 1
+    totals = Counter(stratum for stratum, _ in clips)
+    order = sorted(per)
+    random.Random(seed).shuffle(order)
+    order.sort(key=lambda u: -per[u].total())
+    have = [Counter() for _ in range(parts)]
+    part_of = {}
+    for u in order:
+        def crowding(p, u=u):
+            return sum(have[p][s] * n / totals[s] for s, n in per[u].items()), have[p].total(), p
+        best = min(range(parts), key=crowding)
+        have[best].update(per[u])
+        part_of[u] = best
+    return [part_of[u] for _, u in clips]
+
+
+def read_uploaders(path: Path) -> dict[str, int]:
+    """Dev clip id -> a number per uploader (what ``uploaders`` wrote)."""
+    return json.loads(Path(path).read_text())["uploader"]
+
+
+def fold_of(selection: dict, uploader: dict[str, int], folds: int = FOLDS, seed: int = core.SEED) -> dict[str, int]:
+    """Each dev clip's fold ("dev/ID" -> 0..folds-1): parts_by_uploader, with the groups as strata."""
+    clips = [(group, f) for group, ids in selection["dev"]["groups"].items() for f in sorted(ids, key=int)]
+    parts = parts_by_uploader([(group, uploader[f]) for group, f in clips], folds, f"{seed}-fold")
+    return {f"dev/{f}": p for (_, f), p in zip(clips, parts)}
+
+
+def folds_text(assigned: dict[str, int]) -> str:
+    """folds.json; its digest in a model's .json says which folds it was trained with."""
+    return json.dumps(assigned, indent=1) + "\n"
+
+
+def held_out_uploaders(assigned: dict[str, int], uploader: dict[str, int], fold: int) -> set[int]:
+    """Who uploaded the dev clips of ``fold``: its model trains on none of their clips."""
+    return {uploader[k.split("/")[1]] for k, f in assigned.items() if f == fold}
 
 
 def fold_selection(selection: dict, folds: dict[str, int], k: int) -> dict:
@@ -124,15 +171,29 @@ def target(labels) -> np.ndarray:
     return np.array([r in hit for r in core.REACTIONS], np.float32)
 
 
-def split_training(strata: list[str], every: int = HYPER["val_every"]) -> tuple[list[int], list[int]]:
-    """Indices of training clips and of inner-validation clips (which choose the epoch): every
-    ``every``-th clip of each stratum, in the order given, is held out."""
-    seen: Counter = Counter()
-    train, val = [], []
-    for i, s in enumerate(strata):
-        (val if seen[s] % every == every - 1 else train).append(i)
-        seen[s] += 1
-    return train, val
+def split_training(clips: list[tuple[str, int]], every: int = HYPER["val_every"],
+                   seed: int = core.SEED) -> tuple[list[int], list[int]]:
+    """Indices of training clips and of inner-validation clips (which choose the epoch), from each
+    clip's (stratum, uploader): one of ``every`` parts_by_uploader is held out, so no uploader is in both."""
+    parts = parts_by_uploader(clips, every, f"{seed}-validation")
+    return ([i for i, p in enumerate(parts) if p != every - 1], [i for i, p in enumerate(parts) if p == every - 1])
+
+
+def final_epochs(metas: list[dict]) -> int:
+    """How long the final model trains: the median of the fold models' best epochs (a half rounds up)."""
+    return int(statistics.median(m["best_epoch"] for m in metas) + 0.5)
+
+
+def epoch_plan(variant: str, epochs: int | None, epochs_from: str | None) -> tuple[int, dict]:
+    """How many epochs to train, and the fold models (.json files, name -> best epoch and digest) that
+    say so; an explicit number wins (preflight)."""
+    of = {}
+    for f in map(Path, epochs_from.split(",") if epochs_from else []):
+        m = json.loads(f.read_text())
+        of[f.stem] = {"best_epoch": m["best_epoch"], "weights_sha256": m["weights_sha256"]}
+    if epochs is None:
+        epochs = final_epochs(list(of.values())) if of else HYPER["epochs"][variant]
+    return epochs, of
 
 
 # ---- audio for training -----------------------------------------------------------------------
@@ -287,7 +348,7 @@ def reaction_columns(labels: list[str]) -> list[list[int]]:
 
 class WindowScorer:
     """Class scores [B, 521] for analysis windows [B, 15600] (float, [-1, 1]); with several weight
-    files, their average (the fold models on eval clips)."""
+    files, their average."""
 
     def __init__(self, tf, code: Code, weights: list[Path]):
         self.tf = tf
@@ -433,17 +494,49 @@ def extra(args) -> dict:
     return result
 
 
+def uploaders(args) -> dict:
+    """Which dev clips share an uploader, from FSD50K's metadata: a number per uploader. The names
+    are not kept, and a clip without one counts as its own uploader."""
+    import em11_compare_data as dl
+
+    zpath = args.zip or dl.download(METADATA["url"], Path(args.out).with_suffix(".zip"), max_bytes=20_000_000)
+    md5 = hashlib.md5(zpath.read_bytes()).hexdigest()
+    if md5 != METADATA["md5"]:
+        raise SystemExit(f"{zpath.name}: md5 {md5}, expected {METADATA['md5']}")
+    with zipfile.ZipFile(zpath) as z:
+        name = next(n for n in z.namelist() if n.split("/")[-1] == METADATA["file"] and not n.startswith("__MACOSX"))
+        info = json.loads(z.read(name))
+    if not args.zip:
+        zpath.unlink()
+    who = {f: (c.get("uploader") or "").strip() for f, c in info.items()}
+    number = {name: i for i, name in enumerate(sorted({w for w in who.values() if w}))}
+    without = [f for f in sorted(who, key=int) if not who[f]]
+    ids = {f: number[who[f]] for f in sorted(who, key=int) if who[f]} | {f: len(number) + i for i, f in enumerate(without)}
+    result = {"md5": md5, "clips": len(ids), "uploaders": len(number), "without": len(without), "uploader": ids}
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.out).write_text(json.dumps(result) + "\n")
+    print(json.dumps({k: v for k, v in result.items() if k != "uploader"}))
+    return result
+
+
 def folds(args) -> dict:
     manifest = json.loads((Path(args.data) / "manifest.json").read_text())
     selection = core.chosen(manifest, None, args.selection)
-    assigned = fold_of(selection, args.folds)
+    uploader = read_uploaders(args.uploaders)
+    assigned = fold_of(selection, uploader, args.folds)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "folds.json").write_text(json.dumps(assigned, indent=1) + "\n")
+    (out / "folds.json").write_text(folds_text(assigned))
     for k in range(args.folds):
         (out / f"fold-{k}.json").write_text(core.dumps(fold_selection(selection, assigned, k)))
+    groups = {g: [sum(assigned[f"dev/{f}"] == k for f in ids) for k in range(args.folds)]
+              for g, ids in selection["dev"]["groups"].items()}
     counts = Counter(assigned.values())
-    print(json.dumps({"folds": args.folds, "clips": [counts[k] for k in range(args.folds)]}))
+    summary = {"folds": args.folds, "clips": [counts[k] for k in range(args.folds)], "groups": groups,
+               "uploaders": [len(held_out_uploaders(assigned, uploader, k)) for k in range(args.folds)],
+               "sha256": hashlib.sha256(folds_text(assigned).encode()).hexdigest()}
+    (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
+    print(json.dumps(summary))
     return assigned
 
 
@@ -451,9 +544,39 @@ def load_clips(root: Path, keys: list[str]) -> list[np.ndarray]:
     return [em11.read_pcm(Path(root) / "16k" / f"{k}.wav") for k in keys]
 
 
+def training_clips(selection: dict, manifest: dict, assigned: dict[str, int], uploader: dict[str, int], fold: int | None,
+                   data: Path, extra: Path | None):
+    """What a model trains on (keys, strata, targets, folders, what the extra clips were): the dev clips
+    outside ``fold`` and the extra clips by none of its uploaders; with no fold, all of them."""
+    keys, strata, ys, roots = [], [], [], []
+    for group, ids in selection["dev"]["groups"].items():
+        for f in ids:
+            if assigned[f"dev/{f}"] != fold:
+                keys.append(f"dev/{f}"), strata.append(group), roots.append(data)
+                ys.append(target(manifest["labels"][f"dev/{f}"]))
+    info = None
+    if extra:
+        xm = json.loads((Path(extra) / "manifest.json").read_text())
+        if xm["data_created"] != manifest["created"]:
+            raise SystemExit("the extra clips were chosen for other prepared data")
+        out_of_bounds = held_out_uploaders(assigned, uploader, fold) if fold is not None else set()
+        left_out = 0
+        for key in sorted(xm["files"]):
+            if uploader[key.split("/")[1]] in out_of_bounds:
+                left_out += 1
+                continue
+            y = target(xm["labels"][key])
+            keys.append(key), strata.append("extra+" if y.any() else "extra-"), roots.append(Path(extra))
+            ys.append(y)
+        info = {"created": xm["created"], "clips": len(xm["files"]) - left_out, "same_uploader_left_out": left_out,
+                "positives": xm["positives"]}
+    return keys, strata, ys, roots, info
+
+
 def train(args) -> dict:
-    """One variant trained on every fold but ``--fold`` (and the extra clips). The epoch with the
-    best mean AP on the inner-validation clips is kept; epoch 0 is YAMNet as published."""
+    """One variant trained on every fold but ``--fold`` (and the extra clips by other uploaders). The
+    epoch with the best mean AP on the inner-validation clips is kept; epoch 0 is YAMNet as published.
+    With ``--all``: the final model, trained on every dev and extra clip for a fixed number of epochs."""
     started = time.time()
     tf = tensorflow(args.device, args.threads)
     import tf_keras
@@ -462,30 +585,22 @@ def train(args) -> dict:
     data = Path(args.data)
     manifest = json.loads((data / "manifest.json").read_text())
     selection = core.chosen(manifest, None, args.selection)
-    assigned = fold_of(selection, args.folds)
-    keys, strata, ys, roots = [], [], [], []
-    for group, ids in selection["dev"]["groups"].items():
-        for f in ids:
-            if assigned[f"dev/{f}"] != args.fold:
-                keys.append(f"dev/{f}"), strata.append(group), roots.append(data)
-                ys.append(target(manifest["labels"][f"dev/{f}"]))
-    extra_info = None
-    if args.extra:
-        xm = json.loads((Path(args.extra) / "manifest.json").read_text())
-        if xm["data_created"] != manifest["created"]:
-            raise SystemExit("the extra clips were chosen for other prepared data")
-        for key in sorted(xm["files"]):
-            y = target(xm["labels"][key])
-            keys.append(key), strata.append("extra+" if y.any() else "extra-"), roots.append(Path(args.extra))
-            ys.append(y)
-        extra_info = {"created": xm["created"], "clips": len(xm["files"]), "positives": xm["positives"]}
+    uploader = read_uploaders(args.uploaders)
+    assigned = fold_of(selection, uploader, args.folds)
+    keys, strata, ys, roots, extra_info = training_clips(selection, manifest, assigned, uploader, None if args.all else args.fold,
+                                                         data, args.extra)
     waves = [em11.read_pcm(r / "16k" / f"{k}.wav") for k, r in zip(keys, roots)]
     y_all = np.stack(ys)
-    train_i, val_i = split_training(strata, args.val_every)
+    if args.all:
+        train_i, val_i = list(range(len(keys))), []
+    else:
+        train_i, val_i = split_training([(s, uploader[k.split("/")[1]]) for s, k in zip(strata, keys)], args.val_every)
     backgrounds = [waves[i] for i in train_i if strata[i] in ("speech", "music")]
     pos = y_all[train_i].sum(axis=0)
     pos_weight = np.clip(np.sqrt((len(train_i) - pos) / np.maximum(pos, 1)), 1.0, HYPER["pos_weight_max"]).astype(np.float32)
-    print(json.dumps({"variant": args.variant, "fold": args.fold, "train": len(train_i), "val": len(val_i),
+    fold = "all" if args.all else args.fold
+    epochs, epochs_from = epoch_plan(args.variant, args.epochs, args.epochs_from)
+    print(json.dumps({"variant": args.variant, "fold": fold, "train": len(train_i), "val": len(val_i), "epochs": epochs,
                       "backgrounds": len(backgrounds), "positives": dict(zip(core.REACTIONS, pos.astype(int).tolist())),
                       "extra": extra_info}), flush=True)
 
@@ -530,8 +645,7 @@ def train(args) -> dict:
             scores.append(infer(w, counts).numpy())
         return mean_ap(y_all[val_i], np.concatenate(scores))
 
-    epochs = args.epochs or HYPER["epochs"][args.variant]
-    rng = np.random.default_rng(core.SEED * 100 + args.fold)
+    rng = np.random.default_rng(core.SEED * 100 + (args.folds if args.all else args.fold))
     tf.random.set_seed(core.SEED)
     score, aps = evaluate()
     best = {"epoch": 0, "val_map": score, "weights": model.get_weights()}
@@ -549,7 +663,9 @@ def train(args) -> dict:
         history.append({"epoch": epoch, "loss": round(float(np.mean(losses)), 4) if losses else None,
                         "val_map": round(score, 4), "val_ap": aps, "seconds": round(time.time() - t)})
         print(json.dumps(history[-1]), flush=True)
-        if score > best["val_map"]:
+        if args.all:  # nothing held out: the last epoch is the model
+            best = {"epoch": epoch, "val_map": 0.0, "weights": model.get_weights()}
+        elif score > best["val_map"]:
             best = {"epoch": epoch, "val_map": score, "weights": model.get_weights()}
         elif epoch - best["epoch"] >= HYPER["patience"]:
             break
@@ -558,8 +674,10 @@ def train(args) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.stem + ".part.h5")  # renamed last: a weights file always has its .json
     model.save_weights(str(part))
-    meta = {"variant": args.variant, "fold": args.fold, "folds": args.folds, "best_epoch": best["epoch"],
-            "best_val_map": round(best["val_map"], 4), "history": history, "train_clips": len(train_i),
+    meta = {"variant": args.variant, "fold": fold, "folds": args.folds, "best_epoch": best["epoch"],
+            "best_val_map": None if args.all else round(best["val_map"], 4), "epochs_from": epochs_from,
+            "folds_sha256": hashlib.sha256(folds_text(assigned).encode()).hexdigest(),
+            "history": history, "train_clips": len(train_i),
             "val_clips": len(val_i), "train_positives": dict(zip(core.REACTIONS, pos.astype(int).tolist())),
             "pos_weight": pos_weight.round(3).tolist(), "lr": lr, "hyper": HYPER, "extra": extra_info,
             "data_created": manifest["created"], "selection": str(args.selection) if args.selection else None,
@@ -570,6 +688,52 @@ def train(args) -> dict:
     part.replace(out)
     print(json.dumps({k: meta[k] for k in ("variant", "fold", "best_epoch", "best_val_map", "seconds")}))
     return meta
+
+
+def export(args) -> dict:
+    """A trained model as a SavedModel the server loads in place of YAMNet (``--yamnet-path``): the
+    same call (waveform -> scores, embeddings, log-mel) and class map as the TF Hub YAMNet, made as
+    YAMNet's own export.py does. The server's YamnetModel then loads it, and its scores on real
+    analysis windows must be those of the weights (as the comparison scored them)."""
+    tf = tensorflow("cpu")
+    code = Code(args.code)
+    out = Path(args.out)
+
+    class Served(tf.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = build_model(code, args.weights)
+            self.class_map = tf.saved_model.Asset(str(code.folder / "yamnet_class_map.csv"))
+
+        @tf.function(input_signature=[tf.TensorSpec([None], tf.float32)])
+        def __call__(self, waveform):
+            padded = code.features.pad_waveform(waveform, code.params)
+            log_mel, patches = code.features.waveform_to_log_mel_spectrogram_patches(padded, code.params)
+            scores, embeddings = self.model(patches, training=False)
+            return scores, embeddings, log_mel
+
+        @tf.function(input_signature=[])
+        def class_map_path(self):
+            return self.class_map.asset_path
+
+    shutil.rmtree(out, ignore_errors=True)
+    tf.saved_model.save(Served(), str(out))
+    from encore_server.models import YamnetModel
+
+    served = YamnetModel(handle=str(out))
+    pcms = check_windows(args.data, args.windows)
+    waves = np.stack([np.frombuffer(p, "<i2") for p in pcms]).astype(np.float32) / 32768
+    ours = WindowScorer(tf, code, [Path(args.weights)])(waves)
+    theirs = np.stack([served.class_scores(p) for p in pcms])
+    result = {"model": served.name, "sha256": served.sha256, "weights": Path(args.weights).name,
+              "weights_sha256": core.sha256_file(Path(args.weights)), "labels_equal": served.labels == code.labels,
+              "windows": len(pcms), "scores_max_abs": float(np.abs(ours - theirs).max()), "limit": EXPORT_MAX_ABS,
+              "files": {str(p.relative_to(out)): p.stat().st_size for p in sorted(out.rglob("*")) if p.is_file()},
+              "tensorflow": tf.__version__, "commit": core.code_commit()}
+    result["passed"] = bool(result["labels_equal"] and result["windows"] and result["scores_max_abs"] <= EXPORT_MAX_ABS)
+    Path(args.report).write_text(json.dumps(result, indent=1) + "\n")
+    print(json.dumps({k: result[k] for k in ("model", "weights", "windows", "scores_max_abs", "passed")}))
+    return result
 
 
 # ---- command line -----------------------------------------------------------------------------
@@ -597,34 +761,56 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--data", type=Path, required=True)
     f.add_argument("--out", type=Path, required=True)
     f.add_argument("--folds", type=int, default=FOLDS)
+    f.add_argument("--uploaders", type=Path, required=True, help="the file `uploaders` wrote")
     f.add_argument("--selection", type=Path, help="a selection file (preflight)")
-    t = sub.add_parser("train", help="train one variant on every fold but one")
+    u = sub.add_parser("uploaders", help="which dev clips share an uploader (from FSD50K's metadata)")
+    u.add_argument("--out", type=Path, required=True)
+    u.add_argument("--zip", type=Path, help="FSD50K.metadata.zip (default: download from Zenodo)")
+    t = sub.add_parser("train", help="train one variant on every fold but one, or on every clip")
     t.add_argument("--data", type=Path, required=True)
     t.add_argument("--code", type=Path, required=True)
     t.add_argument("--variant", choices=VARIANTS, required=True)
-    t.add_argument("--fold", type=int, required=True)
+    which = t.add_mutually_exclusive_group(required=True)
+    which.add_argument("--fold", type=int, help="the fold this model does not train on")
+    which.add_argument("--all", action="store_true", help="the final model: every clip, nothing held out")
     t.add_argument("--folds", type=int, default=FOLDS)
+    t.add_argument("--uploaders", type=Path, required=True, help="the file `uploaders` wrote")
     t.add_argument("--out", type=Path, required=True, help="the weights file (.h5); its .json is written beside it")
     t.add_argument("--extra", type=Path, help="the folder `extra` wrote")
     t.add_argument("--weights", type=Path, help="starting weights (default: YAMNet's published ones)")
     t.add_argument("--device", default="cuda:0")
     t.add_argument("--threads", type=int)
-    t.add_argument("--epochs", type=int, help=f"at most this many (default {HYPER['epochs']})")
+    t.add_argument("--epochs", type=int, help=f"at most this many (default {HYPER['epochs']}); with --all, exactly this many")
+    t.add_argument("--epochs-from", metavar="JSON[,JSON...]",
+                   help="with --all: the fold models' .json files; their median best epoch is how long to train (unless --epochs)")
     t.add_argument("--selection", type=Path, help="a selection file (preflight)")
     t.add_argument("--val-every", type=int, default=HYPER["val_every"],
                    help="every N-th clip of each group chooses the epoch instead of training (preflight: 2)")
+    s = sub.add_parser("export", help="a trained model as a SavedModel the server loads")
+    s.add_argument("--data", type=Path, required=True, help="notebook 1's prepared data")
+    s.add_argument("--code", type=Path, required=True, help="the folder `code` wrote")
+    s.add_argument("--weights", type=Path, required=True, help="the weights `train` saved (.h5)")
+    s.add_argument("--out", type=Path, required=True, help="the SavedModel folder")
+    s.add_argument("--report", type=Path, required=True, help="what was exported and how it compares (JSON)")
+    s.add_argument("--windows", type=int, default=200)
     return ap
 
 
-COMMANDS = {"code": lambda a: fetch_code(a.out), "check": check, "extra": extra, "folds": folds, "train": train}
+COMMANDS = {"code": lambda a: fetch_code(a.out), "check": check, "extra": extra, "uploaders": uploaders, "folds": folds,
+            "train": train, "export": export}
 
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
-    if args.cmd == "train" and not 0 <= args.fold < args.folds:
-        raise SystemExit(f"--fold {args.fold}: use 0..{args.folds - 1}")
+    if args.cmd == "train":
+        if args.all and args.epochs is None and not args.epochs_from:
+            raise SystemExit("--all needs --epochs-from or --epochs: nothing is held out to choose the epoch")
+        if not args.all and args.epochs_from:
+            raise SystemExit("--epochs-from goes with --all")
+        if not args.all and not 0 <= args.fold < args.folds:
+            raise SystemExit(f"--fold {args.fold}: use 0..{args.folds - 1}")
     result = COMMANDS[args.cmd](args)
-    if args.cmd == "check":
+    if args.cmd in ("check", "export"):
         return 0 if result["passed"] else 1
     if args.cmd == "extra":
         return 0 if result["files"] else 1

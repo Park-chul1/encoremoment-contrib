@@ -254,11 +254,14 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+FOLDS_SHA = "the folds of this run"
+
+
 def model(path, created=CREATED, extra=True, **meta):
     """A stand-in weights file with the .json train writes beside it."""
     path.write_bytes(f"weights {path.name} {meta}".encode())
     meta = {"data_created": created, "selection": None, "extra": {"clips": 9} if extra else None, "folds": 5,
-            "weights_sha256": sha(path), "best_epoch": 2, "best_val_map": 0.6, "history": [{"val_map": 0.5}],
+            "folds_sha256": FOLDS_SHA, "fold": path.stem.rpartition("-")[2].replace("final", "all"), "epochs_from": {}, "weights_sha256": sha(path), "best_epoch": 2, "best_val_map": 0.6, "history": [{"val_map": 0.5}],
             "train_clips": 10, "seconds": 1, **meta}
     path.with_suffix(".json").write_text(json.dumps(meta))
 
@@ -296,18 +299,35 @@ class FinetuneStand(Stand):
         self.ran.append(("extra", a.limit))
         return {"files": {"dev/1": {}}}
 
+    def _uploaders(self, a):
+        a.out.write_text('{"uploader": {}}')
+        self.ran.append(("uploaders",))
+
     def _folds(self, a):
+        assert a.uploaders.exists(), "the folds need the uploaders"
         a.out.mkdir(parents=True, exist_ok=True)
         for k in range(a.folds):
             (a.out / f"fold-{k}.json").write_text("{}")
+        (a.out / "summary.json").write_text(json.dumps({"sha256": FOLDS_SHA}))
         self.ran.append(("folds", a.folds, bool(a.selection)))
 
     def _train(self, a):
         assert a.device.startswith("cuda:") and int(a.device.split(":")[1]) < 2, a.device
+        assert a.uploaders.exists()
         if a.extra:
             assert (a.extra / "manifest.json").exists(), "train --extra points at no fetched clips"
-        model(a.out, selection=str(a.selection) if a.selection else None, extra=bool(a.extra), folds=a.folds)
+        epochs, of = ft.epoch_plan(a.variant, a.epochs, a.epochs_from)
+        model(a.out, selection=str(a.selection) if a.selection else None, extra=bool(a.extra), folds=a.folds,
+              fold="all" if a.all else a.fold, epochs_from=of)
         self.ran.append(("train", a.out.stem, a.folds, a.epochs, bool(a.extra)))
+
+    def _export(self, a):
+        assert a.weights.exists(), f"exported weights no stage wrote: {a.weights}"
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / "saved_model.pb").write_text("")
+        a.report.write_text("{}")
+        self.ran.append(("export", a.weights.stem, a.out.name, a.report.name, a.windows))
+        return {"passed": True}
 
     def _handle(self, a):
         if a.cmd == "score" and a.model == "yamnet-ft":
@@ -335,6 +355,10 @@ class FinetuneStand(Stand):
 
     def sh(self, *cmd, check=True, cwd=None, tail=None):
         cmd = [str(c) for c in cmd]
+        if cmd[:2] == ["tar", "-czf"]:
+            with tarfile.open(cmd[2], "w:gz") as t:
+                t.add(Path(cmd[4]) / cmd[5], cmd[5])
+            return 0
         if len(cmd) > 1 and cmd[1].endswith("em11_finetune.py"):
             if not self.finetune(cmd[2:]) and check:
                 raise subprocess.CalledProcessError(1, cmd)
@@ -366,9 +390,10 @@ def run_finetune(tmp_path, monkeypatch, fail=(), earlier=None):
     of an earlier run. Returns the notebook's names, the stand-ins and the Kaggle working folder."""
     places = {p: tmp_path / Path(p).name for p in ("/kaggle/working", "/kaggle/input", "/tmp/encoremoment", "/tmp/em11-data",
                                                    "/tmp/yamnet-code", "/tmp/em11-extra-tmp", "/tmp/em11-extra",
-                                                   "/tmp/preflight")}
+                                                   "/tmp/preflight", "/tmp/em11-export")}
     for p in places.values():
         p.mkdir()
+    places["/tmp/em11-uploaders.json"] = tmp_path / "em11-uploaders.json"
     manifest = {"limit": None, "files": {"x": 1}, "created": CREATED, "checks": {"copy_used": True}, "selection": {}}
     prepared = tmp_path / "input/notebooks/me/prepare"
     prepared.mkdir(parents=True)
@@ -398,8 +423,8 @@ def run_finetune(tmp_path, monkeypatch, fail=(), earlier=None):
 
 
 def split_run(stand):
-    """The preflight's commands and the long run's: the real run's folds end the preflight."""
-    end = next(i for i, r in enumerate(stand.ran) if r[0] == "folds" and r[1] == 5)
+    """The preflight's commands and the long run's: the preflight's analysis is its last command."""
+    end = next(i for i, r in enumerate(stand.ran) if r[0] == "analyze")
     return stand.ran[:end + 1], stand.ran[end + 1:]
 
 
@@ -408,14 +433,17 @@ def test_finetune_notebook_checks_and_preflights_then_trains_scores_and_compares
 
     log = capsys.readouterr().out
     assert log.index("PREFLIGHT PASSED") < log.index("started yamnet\n")
-    assert stand.ran[:2] == [("code",), ("check",)] and (work / "results/check.json").exists()
+    assert stand.ran[:4] == [("code",), ("uploaders",), ("folds", 5, False), ("check",)]
+    assert (work / "results/check.json").exists() and (work / "results/folds.json").exists()
     preflight, main = split_run(stand)
     assert ("extra", 4) in preflight and ("folds", 2, True) in preflight
     assert sorted(r[1:] for r in preflight if r[0] == "train") == sorted(
-        (f"{v}-{k}", 2, 1, True) for v in VARIANTS for k in range(2))
+        (f"{v}-{k}", 2, 1, True) for v in VARIANTS for k in (0, 1, "final"))
+    assert sorted(r[1:] for r in preflight if r[0] == "export") == sorted(
+        (f"{v}-final", f"yamnet-{v}", f"export-{v}.json", 20) for v in VARIANTS)
     assert {r[1]: (r[2], r[3]) for r in preflight if r[0] == "score"} == {
         "yamnet.npz": (None, "selection.json"),
-        **{f"{v}-eval-0.npz": ([f"{v}-0", f"{v}-1"], "selection.json") for v in VARIANTS},
+        **{f"{v}-eval-0.npz": ([f"{v}-final"], "selection.json") for v in VARIANTS},
         **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(2)},
         **{f"{v}-single-{k}.npz": ([f"{v}-{k}"], "selection.json") for v in VARIANTS for k in range(2)}}
     assert [r for r in preflight if r[0] == "analyze"] == [("analyze", {
@@ -424,10 +452,20 @@ def test_finetune_notebook_checks_and_preflights_then_trains_scores_and_compares
 
     assert ("extra", None) in main
     assert sorted(r[1:] for r in main if r[0] == "train") == sorted(
-        (f"{v}-{k}", 5, ns["EPOCHS"][v], True) for v in VARIANTS for k in range(5))
+        [(f"{v}-{k}", 5, ns["EPOCHS"][v], True) for v in VARIANTS for k in range(5)]
+        + [(f"{v}-final", 5, None, True) for v in VARIANTS])
+    order = [r[1] for r in main if r[0] == "train"]
+    assert set(order[-2:]) == {"head-final", "full-final"}  # after the fold models, whose epochs they train for
+    final = json.loads((work / "models/full-final.json").read_text())
+    assert final["fold"] == "all" and set(final["epochs_from"]) == {f"full-{k}" for k in range(5)}
+    assert sorted(r[1:] for r in main if r[0] == "export") == sorted(
+        (f"{v}-final", f"yamnet-{v}", f"export-{v}.json", 200) for v in VARIANTS)
+    for v in VARIANTS:
+        with tarfile.open(work / f"export/yamnet-{v}.tar.gz") as t:
+            assert f"yamnet-{v}/saved_model.pb" in t.getnames()
     assert {r[1]: (r[2], r[3]) for r in main if r[0] == "score"} == {
         "yamnet.npz": (None, None),
-        **{f"{v}-eval-{g}.npz": ([f"{v}-{k}" for k in range(5)], None) for v in VARIANTS for g in range(2)},
+        **{f"{v}-eval-{g}.npz": ([f"{v}-final"], None) for v in VARIANTS for g in range(2)},
         **{f"{v}-dev-{k}.npz": ([f"{v}-{k}"], f"fold-{k}.json") for v in VARIANTS for k in range(5)},
         **{f"{v}-single-{k}.npz": ([f"{v}-{k}"], None) for v in VARIANTS for k in range(5)}}
     assert main[-1] == ("analyze", {"yamnet": ["yamnet"], **{
@@ -436,8 +474,10 @@ def test_finetune_notebook_checks_and_preflights_then_trains_scores_and_compares
     for f in (work / "banks").glob("*-single-*.npz"):
         with np.load(f) as z:  # the eval clips played alone: no mixes, no dev clips
             assert json.loads(str(z["meta"]))["sets"] == ["curated", "everyday"]
-    assert sorted(f.stem for f in (work / "models").glob("*.h5")) == sorted(f"{v}-{k}" for v in VARIANTS for k in range(5))
-    assert set(json.loads((work / "results/training.json").read_text())) == {f"{v}-{k}" for v in VARIANTS for k in range(5)}
+    models = {f"{v}-{k}" for v in VARIANTS for k in (0, 1, 2, 3, 4, "final")}
+    assert {f.stem for f in (work / "models").glob("*.h5")} == models
+    assert set(json.loads((work / "results/training.json").read_text())) == models
+    assert "full-final: 2 epochs on 10 training clips" in log
     assert json.loads((work / "results/run.json").read_text())["complete"] is True
     assert "RUN COMPLETE" in log and "RUN INCOMPLETE" not in log
 
@@ -450,11 +490,15 @@ def test_finetune_notebook_reuses_only_models_and_scores_that_belong_together(tm
             for k in range(5):  # full-3 was a preflight model: never reused
                 model(folder / "models" / f"{v}-{k}.h5", selection="/tmp/preflight/selection.json" if (v, k) == ("full", 3) else None)
         model(folder / "models/head-9.h5", created="another prepare run")
+        shas = lambda v: {f"{v}-{k}": {"best_epoch": 2, "weights_sha256": sha(folder / f"models/{v}-{k}.h5")} for k in range(5)}  # noqa: E731
+        model(folder / "models/head-final.h5", epochs_from=shas("head"))
+        model(folder / "models/full-final.h5", epochs_from=shas("full"))  # full-3 is trained again, so this one is too
         bank(folder / "banks/yamnet.npz", "yamnet", sets=list(core.SETS))  # as notebook 2 writes it
         bank(folder / "banks/pad10s-fp32-0.npz", "ast-pad10s")  # notebook 2's AST: not this notebook's
         heads = [folder / "models" / f"head-{k}.h5" for k in range(5)]
         weights = lambda files: {"weights": [{"file": f.name, "sha256": sha(f)} for f in files]}  # noqa: E731
-        bank(folder / "banks/head-eval-0.npz", "yamnet-ft", scorer=weights(heads))
+        bank(folder / "banks/head-eval-0.npz", "yamnet-ft", scorer=weights([folder / "models/head-final.h5"]))
+        bank(folder / "banks/head-eval-1.npz", "yamnet-ft", scorer=weights(heads))  # the average of the fold models, as before
         bank(folder / "banks/head-dev-1.npz", "yamnet-ft", scorer=weights(heads[1:2]), selection="/kaggle/working/folds/fold-1.json")
         bank(folder / "banks/head-dev-2.npz", "yamnet-ft", scorer=weights(heads[1:2]),  # the wrong fold's model
              selection="/kaggle/working/folds/fold-2.json")
@@ -470,10 +514,10 @@ def test_finetune_notebook_reuses_only_models_and_scores_that_belong_together(tm
 
     ns, stand, work = run_finetune(tmp_path, monkeypatch, earlier=earlier)
 
-    assert set(ns["REUSED"]) == ({f"{v}-{k}.h5" for v in VARIANTS for k in range(5)} - {"full-3.h5"}) | {
+    assert set(ns["REUSED"]) == ({f"{v}-{k}.h5" for v in VARIANTS for k in range(5)} - {"full-3.h5"}) | {"head-final.h5"} | {
         "yamnet.npz", "head-eval-0.npz", "head-dev-1.npz", "head-single-0.npz", "yamnet-cpu2.json"}
     _, main = split_run(stand)
-    assert [r[1] for r in main if r[0] == "train"] == ["full-3"] and ("extra", None) in main
+    assert [r[1] for r in main if r[0] == "train"] == ["full-3", "full-final"] and ("extra", None) in main
     assert sorted(r[1] for r in main if r[0] == "score") == sorted(
         f"{b}.npz" for b in TUNED_BANKS if b not in ("head-eval-0", "head-dev-1", "head-single-0"))
     assert not any(r[0] == "timing" for r in main)
@@ -482,11 +526,29 @@ def test_finetune_notebook_reuses_only_models_and_scores_that_belong_together(tm
     assert "yamnet: kept from an earlier run" in log and "train-head-0: kept from an earlier run" in log
 
 
+def test_finetune_notebook_reuses_no_model_of_other_folds(tmp_path, monkeypatch):
+    def earlier(folder):  # an output of a run before the uploader-separate folds
+        (folder / "models").mkdir(parents=True)
+        (folder / "banks").mkdir()
+        for v in VARIANTS:
+            for k in range(5):
+                model(folder / "models" / f"{v}-{k}.h5", folds_sha256=None)
+        bank(folder / "banks/yamnet.npz", "yamnet", sets=list(core.SETS))
+        bank(folder / "banks/head-dev-0.npz", "yamnet-ft", selection="/kaggle/working/folds/fold-0.json",
+             scorer={"weights": [{"file": "head-0.h5", "sha256": sha(folder / "models/head-0.h5")}]})
+
+    ns, stand, work = run_finetune(tmp_path, monkeypatch, earlier=earlier)
+    assert ns["REUSED"] == ["yamnet.npz"]
+    _, main = split_run(stand)
+    assert len([r for r in main if r[0] == "train"]) == 12 and main[-1][0] == "analyze"
+
+
 @pytest.mark.parametrize("fail, failed, without_extra", [
-    # one fold fails: that variant's eval scores and the fold's dev scores cannot run; the other variant is compared
-    (["head-2"], {"train-head-2": "exit 1", "head-eval-0": "not run: needs head-2.h5", "head-eval-1": "not run: needs head-2.h5",
+    # one fold fails: that variant has no final model, and so no eval scores; the other variant is compared
+    (["head-2"], {"train-head-2": "exit 1", "train-head-final": "not run: needs head-2.h5",
+                  "head-eval-0": "not run: needs head-final.h5", "head-eval-1": "not run: needs head-final.h5",
                   "head-dev-2": "not run: needs head-2.h5", "head-single-2": "not run: needs head-2.h5",
-                  "analyze yamnet-head": "left out: needs"}, False),
+                  "export yamnet-head": "not run: needs head-final.h5", "analyze yamnet-head": "left out: needs"}, False),
     # one fold's model alone cannot score the eval clips: that variant is still compared, without the check
     (["full-single-4"], {"full-single-4": "exit 1"}, False),
     # the extra clips cannot be fetched: training goes on without them, and the run says so

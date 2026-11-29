@@ -574,8 +574,25 @@ def test_analysis_of_a_fine_tuned_variant_adds_the_single_model_and_budget_check
     assert set(result["mcnemar_v3"]) == {"yamnet@dev", "yamnet-head@dev", "yamnet-head@v3budget"}
     assert result["mcnemar_v3"]["yamnet-head@v3budget"]["laughter"]["p"] <= 1.0
     text = (tmp_path / "out" / "report.md").read_text()
-    for part in ("`@v3budget`", "Against the server today", "## 7. Dev levels on the eval clips", "Eval, single models"):
+    for part in ("`@v3budget`", "Against the server today", "## 7. Dev levels on the eval clips", "Eval, fold models",
+                 "## Fine-tuned models against the server today"):
         assert part in text
+    row = next(line for line in text.splitlines() if line.startswith("| yamnet-head | laughter | 0.95 |"))
+    v3, tuned = (result["server"][c] for c in ("yamnet@v3", "yamnet-head@v3budget"))
+    n = v3["found"]["laughter"]["n"]
+    assert f"| {v3['found']['laughter']['k']}/{n} (" in row and f"| {tuned['found']['laughter']['k']}/{n} (" in row
+    assert len(row.split("|")) == 15
+    assert "| yamnet-head | gasp |" in text and "| yamnet-head | cheering | " not in text.split("## 1.")[0]
+
+    with np.load(tmp_path / "out" / "clip-scores.npz") as z:  # every clip's scores, for later questions
+        assert z["models"].tolist() == ["yamnet", "yamnet-head", "yamnet-head-fold-0", "yamnet-head-fold-1"]
+        keys, scores = z["keys"].tolist(), z["scores"]
+        assert scores.shape == (4, len(keys), len(core.REACTIONS)) and z["reactions"].tolist() == list(core.REACTIONS)
+        clip = keys.index(f"eval/{sorted(tuned['found']['laughter']['found_fnames'])[0]}")
+        laugh = core.REACTIONS.index("laughter")
+        assert scores[1, clip, laugh] == pytest.approx(.95) and scores[3, clip, laugh] == pytest.approx(.5)
+        dev = [i for i, k in enumerate(keys) if k.startswith("dev/")]
+        assert dev and np.isnan(scores[2, dev]).all() and not np.isnan(scores[1, dev]).any()
     assert run()["transfer"]["yamnet-head@dev"]["laughter"].get("single") is None  # without --single only the average
 
     # A single-model file that does not cover the eval windows is named instead of failing on a key.

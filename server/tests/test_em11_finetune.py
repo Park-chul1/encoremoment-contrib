@@ -1,8 +1,10 @@
 """EM-11 fine-tuning (server/tools/em11_finetune.py) without TensorFlow: which clips train and which
 score, the training audio, and how the comparison takes fine-tuned scores. Training and the model
 itself run only on Kaggle, where notebook 3's preflight checks them against the TF Hub YAMNet."""
+import hashlib
 import json
 import sys
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -48,17 +50,27 @@ def test_the_comparisons_dev_clips_are_never_extra_clips():
     assert set(core.selected_ids(committed, "dev")) <= taken
 
 
-def test_folds_split_every_group_evenly_and_each_fold_selection_holds_only_its_clips():
+def test_folds_keep_uploaders_together_split_every_group_evenly_and_select_only_their_clips():
     groups = {"laughter": [str(i) for i in range(23)], "gasp": [str(i) for i in range(100, 107)],
               core.EVERYDAY: [str(i) for i in range(200, 212)]}
     sel = selection(groups)
-    folds = ft.fold_of(sel, 5)
+    everyone = {f: i for i, f in enumerate(f for ids in groups.values() for f in ids)}  # each clip its own uploader
+    folds = ft.fold_of(sel, everyone, 5)
 
-    assert folds == ft.fold_of(sel, 5)
+    assert folds == ft.fold_of(sel, everyone, 5)
     assert set(folds) == {f"dev/{f}" for ids in groups.values() for f in ids}
     for ids in groups.values():
         sizes = np.bincount([folds[f"dev/{f}"] for f in ids], minlength=5)
         assert sizes.max() - sizes.min() <= 1
+    # Uploaders with several clips, across groups: all their clips in one fold, the groups still spread.
+    uploader = everyone | {str(i): 900 for i in range(4)} | {"100": 900, "200": 901, "201": 901, "101": 901, "4": 902, "5": 902}
+    folds = ft.fold_of(sel, uploader, 5)
+    for u in (900, 901, 902):
+        assert len({folds[f"dev/{f}"] for f in uploader if uploader[f] == u}) == 1
+    for ids in groups.values():
+        assert np.bincount([folds[f"dev/{f}"] for f in ids], minlength=5).min() >= 1
+    assert ft.held_out_uploaders(folds, uploader, folds["dev/0"]) >= {900}
+    assert all(900 not in ft.held_out_uploaders(folds, uploader, k) for k in range(5) if k != folds["dev/0"])
     seen = []
     for k in range(5):
         part = ft.fold_selection(sel, folds, k)
@@ -70,12 +82,88 @@ def test_folds_split_every_group_evenly_and_each_fold_selection_holds_only_its_c
     assert sorted(seen) == sorted(f for ids in groups.values() for f in ids)
 
 
-def test_every_tenth_clip_of_each_group_chooses_the_epoch():
-    strata = ["a"] * 25 + ["b"] * 9 + ["a"] * 5
-    train, val = ft.split_training(strata, 10)
-    assert sorted(train + val) == list(range(len(strata)))
-    assert [strata[i] for i in val] == ["a", "a", "a"]  # the 10th, 20th and 30th "a"; "b" has 9
-    assert val == [9, 19, 34 + 4]
+def test_a_tenth_of_each_group_by_other_uploaders_chooses_the_epoch():
+    clips = [("a", i) for i in range(100)] + [("b", 1000 + i // 2) for i in range(60)]  # "b": 30 uploaders, 2 clips each
+    train, val = ft.split_training(clips, 10)
+    assert (train, val) == ft.split_training(clips, 10)
+    assert sorted(train + val) == list(range(len(clips)))
+    assert {s: sum(clips[i][0] == s for i in val) for s in "ab"} == {"a": 10, "b": 6}
+    assert not {clips[i][1] for i in train} & {clips[i][1] for i in val}
+
+
+def test_a_fold_model_trains_on_no_clip_by_its_folds_uploaders_and_the_final_model_on_all(tmp_path):
+    sel = {"dev": {"groups": {"laughter": ["1", "2"], "speech": ["3", "4"]}}}
+    labels = {"dev/1": ["Laughter"], "dev/2": ["Laughter"], "dev/3": ["Speech"], "dev/4": ["Speech"]}
+    manifest = {"created": "c", "labels": labels}
+    uploader = {"1": 0, "2": 1, "3": 1, "4": 2, "10": 1, "11": 3, "12": 0}
+    (tmp_path / "manifest.json").write_text(json.dumps({
+        "created": "x", "data_created": "c", "positives": {}, "labels": {"dev/10": ["Laughter"], "dev/11": ["Dog"], "dev/12": ["Dog"]},
+        "files": {"dev/10": {}, "dev/11": {}, "dev/12": {}}}))
+    assigned = {"dev/1": 0, "dev/2": 1, "dev/3": 1, "dev/4": 0}
+
+    keys, strata, ys, roots, info = ft.training_clips(sel, manifest, assigned, uploader, 1, Path("data"), tmp_path)
+    assert keys == ["dev/1", "dev/4", "dev/11", "dev/12"]  # dev/10 is by uploader 1, who has clips in fold 1
+    assert strata == ["laughter", "speech", "extra-", "extra-"] and roots == [Path("data")] * 2 + [tmp_path] * 2
+    assert info["clips"] == 2 and info["same_uploader_left_out"] == 1
+    assert [y.any() for y in ys] == [True, False, False, False]
+
+    keys, *_, info = ft.training_clips(sel, manifest, assigned, uploader, None, Path("data"), tmp_path)
+    assert keys == ["dev/1", "dev/2", "dev/3", "dev/4", "dev/10", "dev/11", "dev/12"] and info["same_uploader_left_out"] == 0
+    manifest["created"] = "other"
+    with pytest.raises(SystemExit, match="other prepared data"):
+        ft.training_clips(sel, manifest, assigned, uploader, None, Path("data"), tmp_path)
+
+
+def test_the_final_model_trains_for_the_median_of_the_fold_models_best_epochs(tmp_path):
+    assert ft.final_epochs([{"best_epoch": e} for e in (12, 7, 7, 11, 6)]) == 7
+    assert ft.final_epochs([{"best_epoch": e} for e in (0, 1)]) == 1  # a half rounds up
+    files = []
+    for k, e in enumerate((3, 9, 5)):
+        files.append(tmp_path / f"head-{k}.json")
+        files[-1].write_text(json.dumps({"best_epoch": e, "weights_sha256": f"s{k}", "history": []}))
+    epochs, of = ft.epoch_plan("head", None, ",".join(map(str, files)))
+    assert epochs == 5 and of["head-1"] == {"best_epoch": 9, "weights_sha256": "s1"}
+    assert ft.epoch_plan("head", 1, ",".join(map(str, files))) == (1, of)  # the preflight
+    assert ft.epoch_plan("full", None, None) == (ft.HYPER["epochs"]["full"], {})
+    assert ft.epoch_plan("full", 4, None) == (4, {})
+
+
+def test_uploaders_come_from_fsd50ks_metadata_without_their_names(tmp_path, monkeypatch, capsys):
+    info = {"7": {"title": "t", "uploader": "someone"}, "3": {"uploader": "another"}, "12": {"uploader": "someone"},
+            "5": {"title": "none"}, "9": {"uploader": " "}}
+    z = tmp_path / "FSD50K.metadata.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("FSD50K.metadata/eval_clips_info_FSD50K.json", "{}")
+        f.writestr("FSD50K.metadata/dev_clips_info_FSD50K.json", json.dumps(info))
+        f.writestr("__MACOSX/FSD50K.metadata/dev_clips_info_FSD50K.json", "junk")
+    out = tmp_path / "uploaders.json"
+    with pytest.raises(SystemExit, match="md5"):
+        ft.main(["uploaders", "--out", str(out), "--zip", str(z)])
+    monkeypatch.setitem(ft.METADATA, "md5", hashlib.md5(z.read_bytes()).hexdigest())
+    assert ft.main(["uploaders", "--out", str(out), "--zip", str(z)]) == 0
+    who = ft.read_uploaders(out)
+    assert who["7"] == who["12"] != who["3"]
+    assert len(set(who.values())) == 4  # another, someone, and the two clips without a name, each on its own
+    assert "someone" not in out.read_text() and "another" not in out.read_text()
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["without"] == 2
+
+
+def test_folds_stage_writes_the_selections_and_a_digest_the_models_carry(tmp_path):
+    groups = {"laughter": ["1", "2", "3", "4"], "speech": ["5", "6"]}
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "manifest.json").write_text(json.dumps({"created": "c", "limit": None, "selection": selection(groups)}))
+    up = tmp_path / "uploaders.json"
+    up.write_text(json.dumps({"uploader": {"1": 0, "2": 0, "3": 1, "4": 2, "5": 1, "6": 3}}))
+    out = tmp_path / "folds"
+    assert ft.main(["folds", "--data", str(data), "--out", str(out), "--folds", "2", "--uploaders", str(up)]) == 0
+    assigned = json.loads((out / "folds.json").read_text())
+    assert assigned["dev/1"] == assigned["dev/2"] and assigned["dev/3"] == assigned["dev/5"]
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["sha256"] == hashlib.sha256((out / "folds.json").read_bytes()).hexdigest()
+    assert (out / "folds.json").read_text() == ft.folds_text(assigned)
+    assert summary["groups"]["laughter"] == [sum(assigned[f"dev/{f}"] == k for f in groups["laughter"]) for k in (0, 1)]
+    assert sorted(p.name for p in out.iterdir()) == ["fold-0.json", "fold-1.json", "folds.json", "summary.json"]
 
 
 def test_targets_follow_the_comparisons_reaction_labels():
@@ -134,17 +222,33 @@ def test_yamnets_keras_code_is_checked_against_the_pinned_digests(tmp_path):
 
 
 def test_command_line(monkeypatch):
+    def train(*more):
+        return ["train", "--data", "d", "--code", "c", "--uploaders", "u.json", "--out", "m.h5", *more]
+
     with pytest.raises(SystemExit, match="--fold 5"):
-        ft.main(["train", "--data", "d", "--code", "c", "--variant", "head", "--fold", "5", "--out", "m.h5"])
+        ft.main(train("--variant", "head", "--fold", "5"))
     with pytest.raises(SystemExit):
-        ft.main(["train", "--data", "d", "--code", "c", "--variant", "neither", "--fold", "0", "--out", "m.h5"])
+        ft.main(train("--variant", "neither", "--fold", "0"))
+    with pytest.raises(SystemExit):
+        ft.main(train("--variant", "head"))  # neither a fold nor --all
+    with pytest.raises(SystemExit):
+        ft.main(train("--variant", "head", "--fold", "0", "--all"))
+    with pytest.raises(SystemExit, match="nothing is held out"):
+        ft.main(train("--variant", "head", "--all"))
+    with pytest.raises(SystemExit, match="goes with --all"):
+        ft.main(train("--variant", "head", "--fold", "0", "--epochs-from", "a.json"))
     seen = {}
     monkeypatch.setitem(ft.COMMANDS, "check", lambda a: seen.setdefault("check", {"passed": False}))
     monkeypatch.setitem(ft.COMMANDS, "train", lambda a: seen.setdefault("train", a))
     assert ft.main(["check", "--data", "d", "--code", "c", "--out", "x.json"]) == 1  # a failed check fails
-    assert ft.main(["train", "--data", "d", "--code", "c", "--variant", "full", "--fold", "4", "--out", "m.h5"]) == 0
+    assert ft.main(train("--variant", "full", "--fold", "4")) == 0
     a = seen["train"]
-    assert (a.folds, a.device, a.val_every, a.epochs) == (5, "cuda:0", ft.HYPER["val_every"], None)
+    assert (a.folds, a.device, a.val_every, a.epochs, a.all) == (5, "cuda:0", ft.HYPER["val_every"], None, False)
+    monkeypatch.setitem(ft.COMMANDS, "train", lambda a: seen.setdefault("final", a))
+    assert ft.main(train("--variant", "full", "--all", "--epochs-from", "full-0.json,full-1.json")) == 0
+    assert seen["final"].all and seen["final"].fold is None and seen["final"].epochs_from == "full-0.json,full-1.json"
+    monkeypatch.setitem(ft.COMMANDS, "export", lambda a: seen.setdefault("export", {"passed": False}))
+    assert ft.main(["export", "--data", "d", "--code", "c", "--weights", "m.h5", "--out", "x", "--report", "x.json"]) == 1
 
 
 def test_fine_tuned_scores_go_through_the_comparison(monkeypatch):
