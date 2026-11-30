@@ -1,0 +1,6 @@
+# Face models, notebook 6 (and notebook 5's comparison with today): MediaPipe as the server runs it
+# (deploy/models/requirements-face.txt). Python 3.12, CPU.
+-r ../../requirements.txt
+mediapipe==0.10.21
+opencv-contrib-python==4.11.0.86
+numpy==1.26.4
