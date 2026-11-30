@@ -6,6 +6,8 @@ preflight); here its command line and the parts without torch.
 import csv
 import json
 import math
+import os
+import subprocess
 import sys
 import types
 import zipfile
@@ -371,9 +373,9 @@ def test_a_path_in_an_archive_decides_no_path_here(cv2, tmp_path, monkeypatch):
 
 
 class HerePool:
-    """multiprocessing's pool, in this process."""
+    """The pool of worker processes, in this process."""
 
-    def __init__(self, workers, start, args):
+    def __init__(self, workers, context, start, args):
         start(*args)
 
     def __enter__(self):
@@ -382,7 +384,7 @@ class HerePool:
     def __exit__(self, *a):
         return False
 
-    def imap(self, f, jobs, chunksize=1):
+    def map(self, f, jobs, chunksize=1):
         return map(f, jobs)
 
 
@@ -390,9 +392,7 @@ class HerePool:
 def found_faces(cv2, tmp_path, monkeypatch):
     """prepare and both face finders, stood in: a face is found except in every fifth frame; MediaPipe's numbers carry
     the label, so that a network can learn it."""
-    import multiprocessing as mp
-
-    monkeypatch.setattr(mp, "get_context", lambda kind: types.SimpleNamespace(Pool=HerePool))
+    monkeypatch.setattr(fd, "ProcessPoolExecutor", HerePool)
     out, _, manifest = prepared(tmp_path, monkeypatch)
     current = {}
 
@@ -458,14 +458,97 @@ def test_an_unreadable_picture_is_counted_and_many_stop_the_run(cv2, tmp_path, m
     item = {"key": "celeba/1", "src": "celeba", "split": "train", "kind": "still", "y": [1.0, None], "train": True, "path": str(tmp_path / "gone.jpg")}
     fd._worker.update(items=[item], data=tmp_path, fer=None, find=None, detector="yunet")
     assert fd._find({"item": 0, "frame": 0, "cond": "random", "variant": 0}) == ([], -1, None)
-    import multiprocessing as mp
-
-    monkeypatch.setattr(mp, "get_context", lambda kind: types.SimpleNamespace(Pool=HerePool))
+    monkeypatch.setattr(fd, "ProcessPoolExecutor", HerePool)
     monkeypatch.setattr(fd, "YuNet", lambda model: lambda rgb: [])
     (tmp_path / "manifest.json").write_text(json.dumps({"digest": "d", "items": [item]}))
     np.save(tmp_path / "fer.npy", np.zeros((1, 48, 48), np.uint8))
     with pytest.raises(SystemExit, match="1 of them unreadable"):
         fd.main(["faces", "--data", str(tmp_path), "--detector", "yunet", "--model", str(tmp_path / "manifest.json"), "--out", str(tmp_path / "out")])
+
+
+# The same command as on Kaggle, in processes of its own, with stand-ins for OpenCV and MediaPipe that can be imported.
+IMPORTED = {
+    "cv2.py": """
+import os
+import numpy as np
+INTER_AREA, INTER_LINEAR, INTER_CUBIC = range(3)
+def setNumThreads(n): pass
+def resize(a, size, interpolation=None):
+    rows, cols = (np.arange(n) * m // n for n, m in ((size[1], a.shape[0]), (size[0], a.shape[1])))
+    return a[rows][:, cols]
+def imread(path): os._exit(9)  # as a process without memory ends
+""",
+    "mediapipe/__init__.py": """
+import os
+if os.environ.get("MPLBACKEND", "agg").lower() != "agg":  # matplotlib, when it is imported without matplotlib_inline
+    raise ValueError(f"Key backend: {os.environ['MPLBACKEND']!r} is not a valid value for backend")
+class ImageFormat:
+    SRGB = 1
+class Image:
+    def __init__(self, image_format, data): self.data = data
+""",
+    "mediapipe/tasks/__init__.py": "",
+    "mediapipe/tasks/python/__init__.py": """
+class BaseOptions:
+    def __init__(self, model_asset_path): self.model = model_asset_path
+""",
+    "mediapipe/tasks/python/vision.py": f"""
+import os
+from pathlib import Path
+from types import SimpleNamespace as Some
+import numpy as np
+FaceLandmarkerOptions = Some
+class FaceLandmarker:
+    @classmethod
+    def create_from_options(cls, options):
+        self = cls()
+        self.model = Path(options.base_options.model)
+        if self.model.read_text() == "broken":
+            raise RuntimeError("Unable to open the model")
+        return self
+    def detect(self, image):
+        assert image.data.shape == (180, 320, 3)
+        return Some(face_blendshapes=[[Some(category_name=n, score=.5) for n in {NAMES[:-3]!r}]],
+                    facial_transformation_matrixes=[np.eye(4)])
+    def close(self):
+        (self.model.parent / f"closed-{{os.getpid()}}").touch()
+""",
+}
+
+
+def faces_on_kaggle(folder, model="model", **item):
+    """faces with two workers and the environment variable a notebook gives its children: (its process, its output)."""
+    for name, text in IMPORTED.items():
+        (folder / "lib" / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / "lib" / name).write_text(text)
+    item = {"src": "fer", "row": 0, "split": "train", "kind": "still", "y": [1.0, 0.0], "train": True, **item}
+    (folder / "manifest.json").write_text(json.dumps({"digest": "d", "items": [{**item, "key": f"x/{i}"} for i in range(100)]}))
+    np.save(folder / "fer.npy", np.full((1, 48, 48), 90, np.uint8))
+    (folder / "model.task").write_text(model)
+    env = {**os.environ, "PYTHONPATH": str(folder / "lib"), "MPLBACKEND": "module://matplotlib_inline.backend_inline"}
+    done = subprocess.run([sys.executable, TOOLS / "face_data.py", "faces", "--data", folder, "--detector", "mediapipe", "--model", folder / "model.task",
+                           "--out", folder / "out", "--workers", "2"], env=env, capture_output=True, text=True, timeout=60)
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_mediapipe_starts_with_a_notebooks_matplotlib_setting(tmp_path):
+    failed, text = faces_on_kaggle(tmp_path)
+    assert not failed, text
+    index, of, numbers = fd.load_faces(tmp_path / "out", {"digest": "d"})
+    assert index["names"] == NAMES and numbers.shape == (200, len(NAMES)) and index["unreadable"] == 0  # two variants of each
+    assert len(list(tmp_path.glob("closed-*"))) == 2  # every worker closed its Landmarker
+
+
+def test_a_worker_that_cannot_start_ends_the_run_and_says_why(tmp_path):
+    failed, text = faces_on_kaggle(tmp_path, model="broken")
+    assert failed and "RuntimeError: Unable to open the model" in text
+    assert not (tmp_path / "out/index.json").exists()
+
+
+def test_a_worker_that_dies_ends_the_run(tmp_path):
+    failed, text = faces_on_kaggle(tmp_path, src="celeba", path="picture.jpg")
+    assert failed and "BrokenProcessPool" in text
+    assert not (tmp_path / "out/index.json").exists()
 
 
 def test_training_draws_each_source_its_share_and_knows_what_is_unknown(found_faces):
