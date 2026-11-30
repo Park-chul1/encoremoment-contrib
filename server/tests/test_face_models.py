@@ -302,6 +302,25 @@ def archives(monkeypatch, missing=()):
     monkeypatch.setattr(dl, "download", lambda url, dest, **kw: pytest.fail(f"download of {url}"))
 
 
+def test_a_cut_download_is_fetched_again_and_a_wrong_file_is_refused(tmp_path, monkeypatch):
+    import hashlib
+
+    import em11_compare_data as dl
+    sent = []
+
+    def download(url, dest, max_bytes=None):
+        sent.append(url)
+        dest.write_bytes(b"who" if len(sent) == 1 else b"whole")
+
+    monkeypatch.setattr(dl, "download", download)
+    entry = {"url": "u", "md5": hashlib.md5(b"whole").hexdigest(), "size": 5}
+    assert fd.fetch(entry, tmp_path / "a.zip").read_bytes() == b"whole" and len(sent) == 2
+    assert fd.fetch(entry, tmp_path / "a.zip") and len(sent) == 2  # kept
+    with pytest.raises(RuntimeError, match="wrong MD5"):
+        fd.fetch({**entry, "md5": "x"}, tmp_path / "b.zip")
+    assert len(sent) == 5 and not (tmp_path / "b.zip").exists()
+
+
 def prepared(tmp_path, monkeypatch, *more, missing=()):
     archives(monkeypatch, missing)
     fer, plus = write_fer(tmp_path, each=8)

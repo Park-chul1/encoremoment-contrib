@@ -306,20 +306,21 @@ def zenodo_files(record: str, tmp: Path) -> dict[str, dict]:
                        "size": f["size"]} for f in listing["files"]}
 
 
-def fetch(entry: dict, dest: Path) -> Path:
-    """A file kept from an earlier run in the same --tmp, or downloaded and checked."""
+def fetch(entry: dict, dest: Path, tries: int = 3) -> Path:
+    """A file kept from an earlier run in the same --tmp, or downloaded and checked; a cut download is fetched again."""
     import em11_compare_data as dl
 
-    if not dest.exists():
-        dl.download(entry["url"], dest, max_bytes=int(entry["size"] * 1.05) + 1000)
-    h = hashlib.md5()
-    with open(dest, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    if h.hexdigest() != entry["md5"]:
+    for _ in range(tries):
+        if not dest.exists():
+            dl.download(entry["url"], dest, max_bytes=int(entry["size"] * 1.05) + 1000)
+        h = hashlib.md5()
+        with open(dest, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        if h.hexdigest() == entry["md5"]:
+            return dest
         dest.unlink()
-        raise RuntimeError(f"{dest.name}: wrong MD5")
-    return dest
+    raise RuntimeError(f"{dest.name}: wrong MD5")
 
 
 def clip_pictures(source: list[Path], rate: float = 25.0) -> list[np.ndarray]:
