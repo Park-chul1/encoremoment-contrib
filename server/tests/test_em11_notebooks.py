@@ -685,15 +685,18 @@ def lora(path, epochs=4, fold=0, added=None, **meta):
 ALL_ADDED = {"sources": {s: {} for s in em11_ast.SOURCES}, "failed": {}}
 
 
-def finetune_output(folder):
-    """The output of a finished notebook 3 run, as notebook 4 needs it."""
+def finetune_output(folder, final=True):
+    """The output of a finished notebook 3 run, as notebook 4 needs it; not ``final``: its first run, whose eval scores
+    are the average of the fold models."""
     for d in ("banks", "timing"):
         (folder / d).mkdir(parents=True)
     bank(folder / "banks/yamnet.npz", "yamnet", sets=list(core.SETS), shard="0/1")
     for g in range(2):
-        bank(folder / f"banks/head-eval-{g}.npz", "yamnet-ft", sets=["curated", "mixed", "everyday"], shard=f"{g}/2")
+        bank(folder / f"banks/head-eval-{g}.npz", "yamnet-ft", sets=["curated", "mixed", "everyday"], shard=f"{g}/2",
+             scorer={"model": "yamnet-ft:head-final" if final else "yamnet-ft:head-0+head-1+head-2+head-3+head-4"})
     for k in range(5):
-        bank(folder / f"banks/head-dev-{k}.npz", "yamnet-ft", sets=["dev"], shard="0/1", selection=f"/kaggle/working/folds/fold-{k}.json")
+        bank(folder / f"banks/head-dev-{k}.npz", "yamnet-ft", sets=["dev"], shard="0/1", selection=f"/kaggle/working/folds/fold-{k}.json",
+             scorer={"model": f"yamnet-ft:head-{k}"})
     bank(folder / "banks/full-eval-0.npz", "yamnet-ft", sets=["curated", "mixed", "everyday"], shard="0/2")  # not compared here
     (folder / "timing/yamnet-cpu2.json").write_text("{}")
 
@@ -751,25 +754,31 @@ def test_ast_notebook_preflights_then_trains_scores_and_compares(tmp_path, monke
     preflight, main = split_run(stand)
     assert ("extra", 16) in preflight and ("added", 2, "em11-added-tmp", True) in preflight and ("folds", 2, True) in preflight
     assert [r[0] for r in stand.ran[:3]] == ["fsd50k", "uploaders", "folds"] and stand.ran.count(("fsd50k",)) == 1
-    assert [r for r in preflight if r[0] == "train"] == [("train", "ast-lora", 0, 2, 1, True, True)]
+    assert [r for r in preflight if r[0] == "train"] == [("train", "ast-lora", 0, 2, 1, True, True), ("train", "ast-lora-fold-1", 1, 2, 1, True, True)]
     assert {r[1]: r[2:] for r in preflight if r[0] == "score"} == {
         "cut1s-0.npz": ("ast-cut1s", "curated,mixed,dev,everyday", "0/1", "selection.json"),
         "ast-lora-eval-0.npz": ("ast-lora", "curated,mixed,everyday", "0/1", "selection.json"),
-        "ast-lora-dev.npz": ("ast-lora", "dev", "0/1", "fold-0.json")}
+        "ast-lora-dev.npz": ("ast-lora", "dev", "0/1", "fold-0.json"),
+        "ast-lora-dev-1.npz": ("ast-lora", "dev", "0/1", "fold-1.json")}
     assert preflight[-1] == ("analyze", {"yamnet": ["yamnet"], "yamnet-head": HEAD, "ast-cut1s": ["cut1s-0"],
-                                         "ast-lora": ["ast-lora-eval-0", "ast-lora-dev"]}, True, {})
+                                         "ast-lora": ["ast-lora-eval-0", "ast-lora-dev", "ast-lora-dev-1"]}, True, {})
 
     assert ("extra", None) in main and ("added", None, "em11-added-tmp", False) in main
-    assert [r for r in main if r[0] == "train"] == [("train", "ast-lora", 0, 5, 4, True, True)]
+    assert sorted(r for r in main if r[0] == "train") == sorted(
+        [("train", "ast-lora", 0, 5, 4, True, True)] + [("train", f"ast-lora-fold-{k}", k, 5, 4, True, True) for k in range(1, 5)])
     assert {r[1]: r[2:] for r in main if r[0] == "score"} == {
         **{f"cut1s-{g}.npz": ("ast-cut1s", "curated,mixed,dev,everyday", f"{g}/2", None) for g in range(2)},
         **{f"ast-lora-eval-{g}.npz": ("ast-lora", "curated,mixed,everyday", f"{g}/2", None) for g in range(2)},
-        "ast-lora-dev.npz": ("ast-lora", "dev", "0/1", "fold-0.json")}
+        "ast-lora-dev.npz": ("ast-lora", "dev", "0/1", "fold-0.json"),
+        **{f"ast-lora-dev-{k}.npz": ("ast-lora", "dev", "0/1", f"fold-{k}.json") for k in range(1, 5)}}
     assert [r[1] for r in main if r[0] == "timing"] == ["cut1s-t4.json", "cut1s-cpu2.json"]
     assert main[-1] == ("analyze", {"yamnet": ["yamnet"], "yamnet-head": HEAD, "ast-cut1s": ["cut1s-0", "cut1s-1"],
-                                    "ast-lora": ["ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev"]}, False, {})
+                                    "ast-lora": ["ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev",
+                                                 *(f"ast-lora-dev-{k}" for k in range(1, 5))]}, False, {})
     assert stand.clean_only == [True, False]  # the preflight's few clips get other playback than in notebook 3's files
     assert json.loads((work / "results/training.json").read_text())["fold"] == 0
+    folds = json.loads((work / "results/training-folds.json").read_text())
+    assert {k: v["fold"] for k, v in folds.items()} == {str(k): k for k in range(5)}
     run = json.loads((work / "results/run.json").read_text())
     assert run["complete"] is True and run["notes"] == [] and "RUN COMPLETE" in log
     assert "Note" not in (work / "results/report.md").read_text()
@@ -803,7 +812,7 @@ def test_an_ast_stage_that_fails_after_the_preflight_still_lets_the_notebook_fin
     assert set(ns["FAILED"]) == set(failed)
     assert all(ns["FAILED"][name].startswith(why) for name, why in failed.items())
     _, main = split_run(stand)
-    assert [r[5:] for r in main if r[0] == "train"] == [trained]
+    assert [r[5:] for r in main if r[0] == "train"] == [trained] * 5
     assert main[-1][0] == "analyze" and ("ast-cut1s" in main[-1][1]) is ("cut1s-1" not in fail)
     run = json.loads((work / "results/run.json").read_text())
     assert run["complete"] is False and set(run["failed"]) == set(failed)
@@ -822,10 +831,36 @@ def test_ast_notebook_without_a_trained_model_keeps_its_other_scores(tmp_path, m
     monkeypatch.setattr(AstStand, "_ast_train", only_preflight)
     monkeypatch.setattr(AstStand, "ast_tool", lambda self, argv, f=AstStand.ast_tool: _survives(f, self, argv))
     ns, stand, work = run_ast(tmp_path, monkeypatch)
-    assert {"train", "ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev", "analyze ast-lora", "analyze"} == set(ns["FAILED"])
+    assert {"train", "ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev", "analyze ast-lora", "analyze",
+            *(f"train-fold-{k}" for k in range(1, 5)), *(f"ast-lora-dev-{k}" for k in range(1, 5))} == set(ns["FAILED"])
     assert ns["FAILED"]["ast-lora-dev"] == "not run: needs ast-lora.safetensors"
     assert (work / "banks/cut1s-0.npz").exists() and not (work / "results/training.json").exists()
     assert "RUN INCOMPLETE" in capsys.readouterr().out
+
+
+def test_an_ast_fold_whose_training_fails_is_left_out_of_the_levels_and_the_report_says_so(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_ast(tmp_path, monkeypatch, fail=["ast-lora-fold-3"])
+    assert set(ns["FAILED"]) == {"train-fold-3", "ast-lora-dev-3"} and ns["FAILED"]["ast-lora-dev-3"] == "not run: needs ast-lora-fold-3.safetensors"
+    _, main = split_run(stand)
+    assert main[-1][1]["ast-lora"] == ["ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev", "ast-lora-dev-1", "ast-lora-dev-2", "ast-lora-dev-4"]
+    note = "ast-lora's levels come from 4 of 5 folds' dev clips"
+    run = json.loads((work / "results/run.json").read_text())
+    assert run["complete"] is False and any(note in n for n in run["notes"]) and note in (work / "results/report.md").read_text()
+    assert "RUN INCOMPLETE" in capsys.readouterr().out
+
+
+def test_the_model_to_keep_is_the_only_one_that_scores_the_eval_clips(tmp_path, monkeypatch):
+    _, stand, work = run_ast(tmp_path, monkeypatch)
+    _, main = split_run(stand)
+    scored = {r[1] for r in main if r[0] == "score" and r[3] != "dev" and r[2] == "ast-lora"}
+    assert scored == {"ast-lora-eval-0.npz", "ast-lora-eval-1.npz"}
+    keep, others = sha(work / "models/ast-lora.safetensors"), {sha(work / f"models/ast-lora-fold-{k}.safetensors") for k in range(1, 5)}
+    assert len(others) == 4 and keep not in others
+    for f in (work / "banks").glob("ast-lora-*.npz"):
+        with np.load(f) as z:
+            digest = json.loads(str(z["meta"]))["scorer"]["adapter_sha256"]
+        fold = f.stem.rpartition("-")[2]
+        assert digest == (sha(work / f"models/ast-lora-fold-{fold}.safetensors") if f.stem.startswith("ast-lora-dev-") else keep), f.name
 
 
 def _survives(f, self, argv):
@@ -846,16 +881,37 @@ def test_ast_notebook_stops_when_notebook_3s_scores_are_not_attached(tmp_path, m
         run_ast(tmp_path, monkeypatch, finetune=half)
 
 
+def test_ast_notebook_compares_with_notebook_3s_final_run_when_its_first_run_is_attached_too(tmp_path, monkeypatch):
+    """On 2026-11-30 both were attached and the first run's yamnet-head was compared. Whatever the
+    order of the folders, only the final run's scores are used."""
+    ns, stand, work = run_ast(tmp_path, monkeypatch, **{name: lambda folder: finetune_output(folder, final=False)
+                                                        for name in ("a_first_run", "m_first_run", "z_first_run")})
+    for f in (work / "banks").glob("head-eval-*.npz"):
+        with np.load(f) as z:
+            assert json.loads(str(z["meta"]))["scorer"]["model"] == "yamnet-ft:head-final", f.name
+    assert ns["FAILED"] == {}
+
+
+def test_ast_notebook_does_not_compare_with_notebook_3s_first_run_alone(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit, match="every share of head-eval"):
+        run_ast(tmp_path, monkeypatch, finetune=lambda folder: finetune_output(folder, final=False))
+
+
 def test_an_ast_preflight_failure_stops_the_notebook_before_any_long_stage(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="preflight-ast-lora-dev failed"):
         run_ast(tmp_path, monkeypatch, fail=["ast-lora-dev"])
 
 
-def earlier_ast(folder, added=ALL_ADDED, created=CREATED, **meta):
-    """The output of an earlier run of notebook 4: copies of notebook 3's files, the model and its scores."""
+def earlier_ast(folder, added=ALL_ADDED, created=CREATED, others=(), **meta):
+    """The output of an earlier run of notebook 4: copies of notebook 3's files, the model and its scores, and the
+    models of the folds ``others`` with their dev scores."""
     finetune_output(folder)
     (folder / "models").mkdir()
     lora(folder / "models/ast-lora.safetensors", created=created, added=added, **meta)
+    for k in others:
+        path = folder / f"models/ast-lora-fold-{k}.safetensors"
+        lora(path, created=created, added=added, fold=k)
+        bank(folder / f"banks/ast-lora-dev-{k}.npz", "ast-lora", shard="0/1", scorer={"adapter_sha256": sha(path)}, selection=f"/kaggle/working/folds/fold-{k}.json")
     digest = {"adapter_sha256": sha(folder / "models/ast-lora.safetensors")}
     bank(folder / "banks/ast-lora-eval-0.npz", "ast-lora", sets=["curated", "mixed", "everyday"], shard="0/2", scorer=digest)
     bank(folder / "banks/ast-lora-eval-1.npz", "ast-lora", shard="1/2", scorer={"adapter_sha256": "another model"})
@@ -872,8 +928,8 @@ def compare_output(folder):
     (folder / "timing/cut1s-cpu2.json").write_text("{}")
 
 
-def test_ast_notebook_reuses_notebook_2s_scores_and_an_earlier_runs_model(tmp_path, monkeypatch, capsys):
-    ns, stand, work = run_ast(tmp_path, monkeypatch, compare=compare_output, earlier=earlier_ast)
+def test_ast_notebook_reuses_notebook_2s_scores_and_an_earlier_runs_models(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_ast(tmp_path, monkeypatch, compare=compare_output, earlier=lambda folder: earlier_ast(folder, others=range(1, 5)))
     assert {"cut1s-0.npz", "cut1s-1.npz", "cut1s-t4.json", "cut1s-cpu2.json", "ast-lora.safetensors", "ast-lora-eval-0.npz",
             "ast-lora-dev.npz", "yamnet.npz"} <= set(ns["REUSED"])
     _, main = split_run(stand)
@@ -881,7 +937,19 @@ def test_ast_notebook_reuses_notebook_2s_scores_and_an_earlier_runs_model(tmp_pa
     assert not any(r[0] in ("train", "extra", "added", "timing") for r in main)
     run = json.loads((work / "results/run.json").read_text())
     assert run["complete"] is True and run["notes"] == []
-    assert "the model is kept from an earlier run" in capsys.readouterr().out
+    assert "every model is kept from an earlier run" in capsys.readouterr().out
+    assert {f"ast-lora-fold-{k}.safetensors" for k in range(1, 5)} | {f"ast-lora-dev-{k}.npz" for k in range(1, 5)} <= set(ns["REUSED"])
+
+
+def test_ast_notebook_trains_only_the_folds_an_earlier_run_lacks(tmp_path, monkeypatch, capsys):
+    """The first run of notebook 4 had one model: attached, it is kept with its scores, and the others are trained."""
+    ns, stand, work = run_ast(tmp_path, monkeypatch, compare=compare_output, earlier=earlier_ast)
+    _, main = split_run(stand)
+    assert sorted(r[1:4] for r in main if r[0] == "train") == [(f"ast-lora-fold-{k}", k, 5) for k in range(1, 5)]
+    assert sorted(r[1] for r in main if r[0] == "score") == ["ast-lora-dev-1.npz", "ast-lora-dev-2.npz", "ast-lora-dev-3.npz", "ast-lora-dev-4.npz", "ast-lora-eval-1.npz"]
+    assert ("extra", None) in main and any(r[0] == "added" for r in main)  # the new models are trained with the same clips
+    assert main[-1][1]["ast-lora"] == ["ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev", *(f"ast-lora-dev-{k}" for k in range(1, 5))]
+    assert "RUN COMPLETE" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("key, meta, reused", [
@@ -900,7 +968,7 @@ def test_ast_notebook_reuses_only_a_model_trained_the_same_way(tmp_path, monkeyp
     ns, stand, work = run_ast(tmp_path, monkeypatch, key=key, earlier=lambda folder: earlier_ast(folder, **meta))
     _, main = split_run(stand)
     assert ("ast-lora.safetensors" in ns["REUSED"]) is reused
-    assert any(r[0] == "train" for r in main) is not reused
+    assert any(r[:2] == ("train", "ast-lora") for r in main) is not reused
     assert any(r[1] == "ast-lora-dev.npz" for r in main if r[0] == "score") is not reused
 
 

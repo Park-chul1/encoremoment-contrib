@@ -644,6 +644,8 @@ def test_analysis_of_ast_lora_uses_only_the_dev_clips_of_its_held_out_fold(tmp_p
     assert {k for k in known if k.startswith("dev/")} == {f"dev/{f}" for f in fold}
     assert {k for k in keys if k.startswith("eval/")} <= known
 
+    assert result["lora_dev"] == {"clips": 4, "of": 8, "models": 0} and "One model was trained" in text
+
     # An eval window that is missing is an error, not a partial comparison.
     table, metas = core.load_bank(banks / "lora.npz")
     clips = core.Clips(folder, json.loads((folder / "manifest.json").read_text()))
@@ -652,6 +654,41 @@ def test_analysis_of_ast_lora_uses_only_the_dev_clips_of_its_held_out_fold(tmp_p
     core.save_bank(banks / "lora.npz", [k for k in table if k not in gone], np.array([v for k, v in table.items() if k not in gone]), metas[0])
     with pytest.raises((KeyError, SystemExit)):
         core.main(argv)
+
+
+def test_levels_of_ast_lora_use_the_dev_clips_of_every_fold_its_models_scored(tmp_path, monkeypatch):
+    monkeypatch.setitem(SCRIPT, "ast-lora", {"laughter": {"laughter": .7}, "scream": {"scream": .6}, "speech": {"laughter": .05}})
+    folder = make_data(tmp_path / "data")
+    banks = tmp_path / "banks"
+    selection = json.loads((folder / "manifest.json").read_text())["selection"]
+    everyday = selection["dev"].get(core.EVERYDAY, [])
+    fold = {"201", "203", "205", "208"}
+    part = lambda inside: {"eval": {"groups": {}, core.EVERYDAY: []}, "dev": {"groups": {  # noqa: E731
+        g: [f for f in ids if (f in fold) is inside] for g, ids in selection["dev"]["groups"].items()}, core.EVERYDAY: everyday if inside else []}}
+    everything = {"eval": selection["eval"], "dev": {"groups": {g: [] for g in selection["dev"]["groups"]}, core.EVERYDAY: []}}
+    for variant in ("yamnet", "ast-cut1s"):
+        scripted_bank(banks / f"{variant}.npz", folder, variant)
+    scripted_bank(banks / "eval.npz", folder, "ast-lora", everything)
+    for k, inside in enumerate((True, False)):
+        path = banks / f"dev-{k}.npz"
+        scripted_bank(path, folder, "ast-lora", part(inside))
+        table, metas = core.load_bank(path)
+        meta = metas[0] | {"selection": f"/kaggle/working/folds/fold-{k}.json", "scorer": metas[0]["scorer"] | {"adapter_sha256": f"model {k}"}}
+        core.save_bank(path, list(table), np.array(list(table.values())), meta)
+    timing = []
+    for name, device, ms in (("yamnet", "cpu", 4.0), ("ast-cut1s", "cuda:0", 6.0)):
+        timing.append(tmp_path / f"{name}.json")
+        timing[-1].write_text(json.dumps({"variant": name, "device": device, "threads": 2, "precision": "fp32",
+                                          "median_ms": ms, "p90_ms": ms, "scorer": {"gpu": None}}))
+    argv = ["analyze", "--data", str(folder), "--out", str(tmp_path / "out"), "--workers", "1",
+            "--bank", f"yamnet={banks / 'yamnet.npz'}", "--bank", f"ast-cut1s={banks / 'ast-cut1s.npz'}",
+            "--bank", f"ast-lora={banks / 'eval.npz'},{banks / 'dev-0.npz'},{banks / 'dev-1.npz'}"]
+    argv += [a for t in timing for a in ("--timing", str(t))]
+    assert core.main(argv) == 0
+    result = json.loads((tmp_path / "out/report.json").read_text())
+    assert result["lora_dev"]["models"] == 2 and result["lora_dev"]["clips"] == result["lora_dev"]["of"]
+    assert result["levels"]["ast-lora"]["laughter"]["chosen"]["of"] == result["levels"]["yamnet"]["laughter"]["chosen"]["of"]
+    assert "2 models were trained, each without one fold." in (tmp_path / "out/report.md").read_text()
 
 
 def test_a_preflight_run_goes_through_every_stage_on_a_few_clips(tmp_path, monkeypatch):

@@ -118,7 +118,7 @@ VARIANTS = ("yamnet", "ast-pad10s", "ast-cut1s", "ast-clip")  # ast-clip scores 
 TUNED = ("yamnet-head", "yamnet-full", "ast-lora")
 # Whose measured time per window they are charged: the fine-tuned YAMNets are YAMNet's network, ast-lora is ast-cut1s's.
 CHARGED_AS = {"yamnet-head": "yamnet", "yamnet-full": "yamnet", "ast-lora": "ast-cut1s"}
-PARTIAL_DEV = ("ast-lora",)  # trained with one held-out fold: it scores only that fold's dev clips
+PARTIAL_DEV = ("ast-lora",)  # each of its models scores the dev clips of the fold it did not train on; a fold may have no model
 AST_SAMPLES = 163_840  # 10.24 s at 16 kHz: one AST input; ast-clip cuts longer clips into pieces this long
 
 

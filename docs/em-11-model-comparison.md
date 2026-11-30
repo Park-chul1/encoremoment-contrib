@@ -3,7 +3,8 @@
 Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results of the
 comparison. Section 7 describes a third notebook that fine-tunes YAMNet, and has the results of its final
 run: `yamnet-head` is better than the server's YAMNet by the bar set before the run, `yamnet-full` is not.
-Section 8 describes a fourth notebook that fine-tunes AST with LoRA. It has not run yet.
+Section 8 describes a fourth notebook that fine-tunes AST with LoRA. Its first run (2026-11-30) ranks reactions better
+than any other model here, but its levels were too strict; the notebook now chooses them from all dev clips.
 
 `docs/em-11-evaluation.md` measured the server's detector (YAMNet, `detector-v3`) on 280 FSD50K eval
 clips. Laughter recall is weak there (13 of 40). This comparison asks three questions on a much
@@ -635,7 +636,8 @@ python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamn
 
 ## 8. Fine-tuning AST with LoRA (notebook 4)
 
-Status: written and tested without models; not run yet, so there are no results. This is for a second,
+Status: run once, on 2026-11-30, with one model (results below). The notebook now trains the same model five times
+to choose the levels; that has not run yet. This is for a second,
 server-only version of the app (AST for sound), beside the YAMNet one. The team decided on 2026-11-26 that
 YAMNet stays the production model, so using AST on the server needs the team's agreement.
 
@@ -643,7 +645,8 @@ AST ranks reactions better than YAMNet on whole clips, but loses much of that on
 (section 6: gasp AP .341 on 1 s input, .482 on whole clips). It was pretrained on 10 s. Notebook 4 adapts it to
 the short window and to the six reactions, with more gasps to learn from.
 
-**What is trained.** One model, `ast-lora`, starting from `ast-cut1s` (section 1):
+**What is trained.** One kind of model, `ast-lora`, starting from `ast-cut1s` (section 1). The one to keep is trained
+without fold 0; four more, each without one of the folds 1 to 4, only serve to choose the levels:
 
 - LoRA adapters (rank 6) on the query and value matrices of all 12 layers: 221 184 numbers.
 - A new output layer with one score per reaction (4 614 numbers). Its rows start as AST's own rows for
@@ -657,8 +660,8 @@ The input is what the server would give it: the 0.975 s window every 0.48 s, pad
 
 **Training clips.**
 
-- The comparison's dev clips outside one fold (section 7's folds by uploader, fold 0 held out), and the same
-  extra FSD50K dev clips as in section 7, without the held-out fold's uploaders.
+- The comparison's dev clips outside one fold (section 7's folds by uploader; each of the five models leaves out one),
+  and the same extra FSD50K dev clips as in section 7, without the held-out fold's uploaders.
 - Gasps from **Freesound**, chosen by rules only; nobody listens to them. The title must say "gasp" (not
   "gasping"), title and tags must not name another sound (breathing, coughing, screaming, music, animals, sexual
   sounds and so on), 0.3 to 10 s, at most 8 per uploader, CC0 or CC BY only (no NC, no Sampling+). Never a clip
@@ -682,19 +685,61 @@ of the FSD50K training clips (by uploader) is held out; the epoch with the best 
 (nothing trained) is one of them. These settings were fixed before any result. The saved file, merged into a fresh
 AST, must give the model's own outputs, or the training stage fails.
 
-**Measured the same way.** The levels come from fold 0's dev clips, which the model never trained on, with section
-3's rule and at detector-v3's false-open budget (`ast-lora@v3budget`, YAMNet's budget on the same clips). The same
-model scores the eval clips through `ServerSession`. The report compares it with the server today, `yamnet-head`
+**Measured the same way.** The levels come from all dev clips, each scored by the model that never trained on it, with
+section 3's rule and at detector-v3's false-open budget (`ast-lora@v3budget`, YAMNet's budget on the same clips). The
+model without fold 0 scores the eval clips through `ServerSession`; the other four do not. If a model's training fails,
+its fold's dev clips are left out and the report says so. The report compares it with the server today, `yamnet-head`
 (section 7's final run) and `ast-cut1s`. Section 7's bar is used again: significantly more laughter (McNemar
 p < .05), not significantly fewer screams or gasps, and no more false events of any of the three.
 
+### Results of the first run (one model, levels from fold 0's dev clips)
+
+Run on 2026-11-30 with the code of `77180cd`: every stage finished (preflight 3 min, training clips 21, training 35,
+scoring 21, analysis 51). Trained on 6 687 clips, the best of 4 epochs was the second (validation mAP .805, .567
+before training). Of the added sources, 70 Freesound gasps, 1 500 VocalSound clips (from the Hugging Face copy, since
+Dropbox was off) and 600 Zeroth utterances were used.
+
+Ranking (AP, eval clips, clean; in brackets with the everyday clips as negatives):
+
+| Reaction | `yamnet` | `ast-cut1s` | `ast-lora` |
+|---|---|---|---|
+| laughter | .633 (.463) | .694 (.610) | **.840** (.727) |
+| scream | .718 (.520) | .713 (.586) | **.838** (.744) |
+| gasp | .223 (.173) | .341 (.279) | **.611** (.518) |
+| cheering | .654 (.586) | .635 (.564) | **.828** (.774) |
+| applause | .892 (.742) | .895 (.768) | **.960** (.803) |
+| shout | .307 (.206) | .348 (.262) | **.424** (.316) |
+
+Eval clips, clean, through `ServerSession`, at detector-v3's false-open budget (levels from fold 0's dev clips):
+
+| | Level | Found today | Found | Only it / only today | p | False events today | False events |
+|---|---|---|---|---|---|---|---|
+| laughter | 0.975 | 104/236 (44 %) | 111/236 (47 %) | +34 / −27 | .44 | 98 | 20 |
+| scream | 0.9 | 78/113 (69 %) | 62/113 (55 %) | +9 / −25 | .009 | 113 | 12 |
+| gasp | 0.7 | 22/43 (51 %) | 32/43 (74 %) | +14 / −4 | .03 | 215 | 100 |
+
+Over playback (four conditions, 944, 452 and 172 clips): laughter 34 % (today 24 %), scream 38 % (27 %), gasp 56 % (17 %).
+Median delay 1.26, 0.83 and 0.46 s.
+
+- **The bar was not met.** It finds no more laughter than today (p = .44) and significantly fewer screams (p = .009).
+- **The levels are too strict.** Fold 0 has 12 gasp dev clips. At 0.85 one of them, 8 % of that group, opens
+  laughter, above YAMNet's 6.7 %: the next allowed level was 0.975. The eval clips show what the ranking allows:
+  at no more false opens than today, levels picked on the eval clips find 67 %, 83 % and 81 %. That is not a result of the
+  method, only a reason to choose the levels from all dev clips.
+- **`yamnet-head` of that run is not the final one.** Both outputs of notebook 3 were attached and the notebook took the
+  first run's (the average of five fold models). The comparison with the server today is not affected, the one with
+  `yamnet-head` is. The notebook now uses only scores of notebook 3's final model, and stops if there are none.
+
 **Limits.**
 
-- One model, without a control: the report cannot say how much the new gasps, the negatives or the Korean speech
+- One recipe, without a control: the report cannot say how much the new gasps, the negatives or the Korean speech
   helped on their own, only what the whole recipe gives.
-- The levels come from a fifth of the dev clips (about 11 gasps), so they are noisier than the other models'.
-- The delay charged is AST's time per window on a T4. On two CPU threads it is 141 ms per window; whether the
-  server has a GPU is a separate question.
+- The levels come from five models and are used with one of them. Section 7's head model shows that this can hold
+  (its levels come from its folds too), not that it does here.
+- The eval clips of the first run have been looked at (above). The rule for the levels was not changed after that: it
+  is section 3's, on dev clips only.
+- The delay charged is AST's time per window on a T4. On two CPU threads it is 129 to 141 ms per window, so a server
+  without a GPU cannot serve many streams; whether it has a GPU is a separate question.
 - Section 7's limits hold: the eval clips have been looked at in every run, and they are not a living-room audience.
 - Licences: the Freesound gasps are CC0 or CC BY (`results/training.json` lists author, licence and link of each
   under `added.credits`), VocalSound and Zeroth are CC BY-SA 4.0 and CC BY 4.0, and FSD50K's open question (section 7)
@@ -708,8 +753,12 @@ p < .05), not significantly fewer screams or gasps, and no more false events of 
 2. Import the notebook as in section 5. Settings: Accelerator *GPU T4 x2*; Internet *On*; Environment *Pin to
    original environment*.
 3. Add Input → Your Work → notebook 1's **full** output and **notebook 3's final output** (both required).
-   Notebook 2's output is optional; without it AST as published is scored again (about 25 minutes).
-4. Save Version → *Save & Run All (Commit)*. It is expected to take 2 to 3 hours. The preflight runs every stage on
+   Notebook 2's output is optional; without it AST as published is scored again (about 25 minutes). **An earlier output of
+   this notebook** keeps its model without fold 0 and the scores of that model, so only the other four are trained.
+   Notebook 3's output must be its final run's: the scores of its final model (`yamnet-ft:head-final`) are required, and
+   an older output's are never used.
+4. Save Version → *Save & Run All (Commit)*. It takes about 2 hours with an earlier output of this notebook attached, 3 to
+   4 without. The preflight runs every stage on
    a few clips first (its comparison leaves out the clips over playback: with few clips they get other playback than
    in notebook 3's files), with the real training batch size. After `PREFLIGHT PASSED` the notebook always finishes.
    A source that fails (a moved link, say) is recorded in `results/run.json` and training goes on without it.
@@ -717,9 +766,10 @@ p < .05), not significantly fewer screams or gasps, and no more false events of 
    off or refused for now is tried again, five times in all. FSD50K's label and metadata files come from Zenodo once, at the start.
 5. Download `results/` and `models/`.
 
-A run that did not complete continues when its output is attached. The model is reused only when it was made from the
-same prepared data and folds, with the extra clips, with as many epochs, and with every added source (a
+A run that did not complete continues when its output is attached. A model is reused only when it was made from the
+same prepared data, folds and held-out fold, with the extra clips, with as many epochs, and with every added source (a
 missing Freesound key excepted, while the key is still missing), and its score files only with that very model.
+`results/training-folds.json` has the epochs of all five.
 
 `server/tests/test_em11_ast.py` tests the added clips, the training sounds and the loss weights without torch or
 the network; the LoRA training runs only on Kaggle, first in the preflight. `server/tests/test_em11_notebooks.py`
@@ -730,5 +780,6 @@ FREESOUND_KEY=... python server/tools/em11_ast.py added --out ADDED
 python server/tools/em11_ast.py train --data DATA --weights AST --uploaders uploaders.json --fold 0 --extra EXTRA --added ADDED --out models/ast-lora.safetensors --device cuda:0
 python server/tools/em11_compare.py score --data DATA --model ast-lora --weights AST --adapter models/ast-lora.safetensors --sets curated,mixed,everyday --device cuda:0 --out banks/ast-lora-eval-0.npz
 python server/tools/em11_compare.py score --data DATA --model ast-lora --weights AST --adapter models/ast-lora.safetensors --sets dev --selection folds/fold-0.json --device cuda:0 --out banks/ast-lora-dev.npz
-python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=... --bank ast-cut1s=... --bank ast-lora=banks/ast-lora-eval-0.npz,banks/ast-lora-dev.npz --timing timing/yamnet-cpu2.json --timing timing/cut1s-t4.json --out results
+# and for k = 1 to 4: train with --fold k into models/ast-lora-fold-k.safetensors and score fold-k.json into banks/ast-lora-dev-k.npz
+python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=... --bank ast-cut1s=... --bank ast-lora=banks/ast-lora-eval-0.npz,banks/ast-lora-dev.npz,banks/ast-lora-dev-1.npz,... --timing timing/yamnet-cpu2.json --timing timing/cut1s-t4.json --out results
 ```
