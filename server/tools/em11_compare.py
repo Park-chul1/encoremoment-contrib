@@ -449,6 +449,9 @@ def main(argv=None) -> int:
     a.add_argument("--limit", type=int)
     a.add_argument("--commit", help="the code's git commit, for the report")
     a.add_argument("--selection", type=Path, help="analyze only these clips (a file preflight wrote)")
+    a.add_argument("--clean-only", action="store_true",
+                   help="leave out the clips over playback: a small --selection pairs clips with other playback than the "
+                        "full one, so a bank of a full run lacks those windows")
 
     y = sub.add_parser("sanity", help="em11_eval.py on the original 280 clips, compared with the committed rows")
     y.add_argument("--data", type=Path, required=True)

@@ -356,6 +356,7 @@ class FinetuneStand(Stand):
             a.out.mkdir(parents=True, exist_ok=True)
             (a.out / "report.md").write_text("# report\n")
             stems = lambda specs: {s.split("=")[0]: [Path(f).stem for f in s.split("=", 1)[1].split(",")] for s in specs}  # noqa: E731
+            self.clean_only = getattr(self, "clean_only", []) + [a.clean_only]
             self.ran.append(("analyze", stems(a.bank), bool(a.selection), stems(a.single)))
             return 0
         return super()._handle(a)
@@ -753,6 +754,7 @@ def test_ast_notebook_preflights_then_trains_scores_and_compares(tmp_path, monke
     assert [r[1] for r in main if r[0] == "timing"] == ["cut1s-t4.json", "cut1s-cpu2.json"]
     assert main[-1] == ("analyze", {"yamnet": ["yamnet"], "yamnet-head": HEAD, "ast-cut1s": ["cut1s-0", "cut1s-1"],
                                     "ast-lora": ["ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev"]}, False, {})
+    assert stand.clean_only == [True, False]  # the preflight's few clips get other playback than in notebook 3's files
     assert json.loads((work / "results/training.json").read_text())["fold"] == 0
     run = json.loads((work / "results/run.json").read_text())
     assert run["complete"] is True and run["notes"] == [] and "RUN COMPLETE" in log

@@ -79,6 +79,11 @@ NOT_A_GASP_TITLE = re.compile(r"\b(" + _OTHER_SOUND + r"|breath\w*|run|running|r
                               r"chok\w*|asthma\w*|sniff\w*|yawn\w*|sigh\w*|singing|sing|singer|heart\w*)\b", re.I)
 NOT_A_GASP_TAG = re.compile(r"\b(" + _OTHER_SOUND + r"|running|choking|wheeze|wheezing|asthma)\b", re.I)
 VOCALSOUND_URL = "https://www.dropbox.com/s/c5ace70qh1vbyzb/vs_release_16k.zip?dl=1"
+# Dropbox switches the authors' links off for a while when too many people use them. This is another user's copy of
+# the authors' 44.1 kHz archive (as large as the authors say theirs is), pinned by revision and SHA-256.
+VOCALSOUND_COPY = {
+    "url": "https://huggingface.co/datasets/YuxinXie/VocalSound/resolve/dad0fcfa060d5291948f23fad33117068b28e121/vs_release_44k.zip",
+    "sha256": "1930a8aecbf9904ce303e5ff79d9f253b56cb46ba3f499a75d0090500f844d49", "bytes": 4_791_672_986}
 VOCALSOUND_NAME = re.compile(r"^([fm]\d{4})_(\d+)_([a-z]+)$")
 # VocalSound kinds: "other" ones are not a reaction; a sigh is left out of gasp (it may sound like one).
 VOCALSOUND_OTHER = ("cough", "sneeze", "sniff", "throatclearing")
@@ -281,16 +286,37 @@ def fetch_freesound(args, tmp: Path, out: Path, key: str, get=_get) -> tuple[dic
     return files, stats, credits
 
 
+def vocalsound_archive(tmp: Path) -> tuple[Path, str, str]:
+    """(archive, SHA-256, where it is from): the authors' 16 kHz one, or the copy where Dropbox does not give it. One
+    kept from an earlier run in the same --tmp is used again, so a preflight and the full run use the same."""
+    own, copy = tmp / "vocalsound_16k.zip", tmp / "vocalsound_44k.zip"
+    why = "kept from an earlier run"
+    if own.exists() or not copy.exists():
+        try:
+            _fetch(VOCALSOUND_URL, own, 3_000_000_000)
+            if not zipfile.is_zipfile(own):
+                raise RuntimeError("the download is not a zip file (the link may be switched off)")
+            return own, core.sha256_file(own), "the authors' 16 kHz archive"
+        except Exception as exc:  # noqa: BLE001 - the copy is tried, and the reason kept
+            own.unlink(missing_ok=True)
+            why = f"the authors' link: {type(exc).__name__}: {exc}"
+            print(f"vocalsound: {why}; trying the copy", flush=True)
+    try:
+        _fetch(VOCALSOUND_COPY["url"], copy, VOCALSOUND_COPY["bytes"] + 1000)
+    except Exception as exc:
+        raise RuntimeError(f"VocalSound: {why}; the copy: {type(exc).__name__}: {exc}") from exc
+    digest = core.sha256_file(copy)
+    if digest != VOCALSOUND_COPY["sha256"]:
+        copy.unlink()
+        raise RuntimeError(f"VocalSound: {why}; the copy: SHA-256 {digest}, expected {VOCALSOUND_COPY['sha256']}")
+    return copy, digest, f"a copy of the authors' 44.1 kHz archive ({why})"
+
+
 def fetch_vocalsound(args, tmp: Path, out: Path) -> tuple[dict, dict]:
-    """(files, stats): the chosen VocalSound clips, from the authors' 16 kHz archive."""
+    """(files, stats): the chosen VocalSound clips (vocalsound_archive)."""
     import em11_compare_data as dl
 
-    zpath = _fetch(VOCALSOUND_URL, tmp / "vocalsound_16k.zip", 3_000_000_000)
-    with open(zpath, "rb") as f:
-        if f.read(2) != b"PK":
-            f.close()
-            zpath.unlink()
-            raise RuntimeError("VocalSound: the download is not a zip file (the link may have changed)")
+    zpath, digest, source = vocalsound_archive(tmp)
     files, failed = {}, {}
     with zipfile.ZipFile(zpath) as z:
         members = {n.split("/")[-1].removesuffix(".wav"): n for n in z.namelist() if n.lower().endswith(".wav")}
@@ -311,7 +337,7 @@ def fetch_vocalsound(args, tmp: Path, out: Path) -> tuple[dict, dict]:
                 raw.unlink()
             except Exception as exc:  # noqa: BLE001
                 failed[k] = f"{type(exc).__name__}: {exc}"
-    stats = {"zip_sha256": core.sha256_file(zpath), "split": "train" if train else "every speaker (no train list found)",
+    stats = {"archive": source, "zip_sha256": digest, "split": "train" if train else "every speaker (no train list found)",
              "used": dict(Counter(v["kind"] for v in files.values())), "failed": failed}
     if not args.keep_downloads:
         zpath.unlink()
