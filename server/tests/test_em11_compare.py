@@ -603,6 +603,57 @@ def test_analysis_of_a_fine_tuned_variant_adds_the_single_model_and_budget_check
         run("--single", f"yamnet={banks / 's0.npz'}")
 
 
+def test_analysis_of_ast_lora_uses_only_the_dev_clips_of_its_held_out_fold(tmp_path, monkeypatch):
+    monkeypatch.setitem(SCRIPT, "ast-lora", {"laughter": {"laughter": .7}, "scream": {"scream": .6}, "speech": {"laughter": .05}})
+    folder = make_data(tmp_path / "data")
+    banks = tmp_path / "banks"
+    selection = json.loads((folder / "manifest.json").read_text())["selection"]
+    fold = {"201", "203", "205", "208"}  # the dev clips it never trained on; the others it does not score
+    mine = {"eval": selection["eval"], "dev": {"groups": {g: [f for f in ids if f in fold] for g, ids in selection["dev"]["groups"].items()},
+                                               core.EVERYDAY: []}}
+    for variant in ("yamnet", "ast-cut1s"):
+        scripted_bank(banks / f"{variant}.npz", folder, variant)
+    scripted_bank(banks / "lora.npz", folder, "ast-lora", mine)
+    timing = []
+    for name, device, ms in (("yamnet", "cpu", 4.0), ("ast-cut1s", "cuda:0", 6.0)):
+        timing.append(tmp_path / f"{name}.json")
+        timing[-1].write_text(json.dumps({"variant": name, "device": device, "threads": 2, "precision": "fp32",
+                                          "median_ms": ms, "p90_ms": ms, "scorer": {"gpu": None}}))
+    argv = ["analyze", "--data", str(folder), "--out", str(tmp_path / "out"), "--workers", "1"]
+    for name, f in (("yamnet", "yamnet"), ("ast-cut1s", "ast-cut1s"), ("ast-lora", "lora")):
+        argv += ["--bank", f"{name}={banks / f}.npz"]
+    argv += [a for t in timing for a in ("--timing", str(t))]
+    assert core.main(argv) == 0
+    result = json.loads((tmp_path / "out/report.json").read_text())
+
+    levels, budget = result["levels"], result["budget"]["ast-lora"]
+    assert levels["yamnet"]["laughter"]["chosen"]["of"] == 2 and levels["ast-lora"]["laughter"]["chosen"]["of"] == 1
+    assert levels["ast-lora"]["laughter"]["level"] == .7 and levels["ast-lora"]["scream"]["level"] == .6
+    assert budget["laughter"]["budget"]["of"] == 1  # YAMNet's budget on the same clips
+    assert result["latency_ms"]["ast-lora@dev"] == 6.0 == result["latency_ms"]["ast-cut1s@dev"]
+    assert set(result["server"]) == {"yamnet@dev", "yamnet@v3", "ast-cut1s@dev", "ast-lora@dev", "ast-lora@v3budget"}
+    for part in ("found", "false"):
+        assert set(result["server"]["ast-lora@dev"][part]) == set(result["server"]["yamnet@dev"][part])
+    assert result["server"]["ast-lora@dev"]["found"]["laughter"]["k"] == 2  # every eval clip is there
+    text = (tmp_path / "out/report.md").read_text()
+    assert "`ast-lora` is AST with LoRA adapters" in text and "`yamnet-head` and `yamnet-full` are" not in text
+    assert "## Fine-tuned models against the server today" in text and "| ast-lora | laughter |" in text
+    with np.load(tmp_path / "out/clip-scores.npz") as z:  # nothing for the dev clips it was trained on
+        keys, scores = z["keys"].tolist(), z["scores"][z["models"].tolist().index("ast-lora")]
+        known = {k for k, row in zip(keys, scores) if not np.isnan(row).any()}
+    assert {k for k in known if k.startswith("dev/")} == {f"dev/{f}" for f in fold}
+    assert {k for k in keys if k.startswith("eval/")} <= known
+
+    # An eval window that is missing is an error, not a partial comparison.
+    table, metas = core.load_bank(banks / "lora.npz")
+    clips = core.Clips(folder, json.loads((folder / "manifest.json").read_text()))
+    stream = next(s for s in core.streams(selection, ["curated"]) if s.fname == "101")
+    gone = {core.window_key(w.pcm) for w in core.stream_windows(clips.stream_pcm(stream))}
+    core.save_bank(banks / "lora.npz", [k for k in table if k not in gone], np.array([v for k, v in table.items() if k not in gone]), metas[0])
+    with pytest.raises((KeyError, SystemExit)):
+        core.main(argv)
+
+
 def test_a_preflight_run_goes_through_every_stage_on_a_few_clips(tmp_path, monkeypatch):
     folder = make_data(tmp_path / "data")
     sel = tmp_path / "preflight.json"

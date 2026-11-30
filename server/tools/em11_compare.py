@@ -114,8 +114,11 @@ SELECTION = REPO / "docs" / "em-11-compare-clips.json"
 REFERENCE = REPO / "docs" / "em-11-compare-reference.json"
 SANITY = REPO / "docs" / "em-11-compare-sanity.json"
 VARIANTS = ("yamnet", "ast-pad10s", "ast-cut1s", "ast-clip")  # ast-clip scores whole clips, not windows
-# YAMNet fine-tuned by em11_finetune.py (scored with --model yamnet-ft): analyze's bank names for them.
-TUNED = ("yamnet-head", "yamnet-full")
+# Models fine-tuned by em11_finetune.py (scored with --model yamnet-ft) and em11_ast.py (--model ast-lora): analyze's bank names.
+TUNED = ("yamnet-head", "yamnet-full", "ast-lora")
+# Whose measured time per window they are charged: the fine-tuned YAMNets are YAMNet's network, ast-lora is ast-cut1s's.
+CHARGED_AS = {"yamnet-head": "yamnet", "yamnet-full": "yamnet", "ast-lora": "ast-cut1s"}
+PARTIAL_DEV = ("ast-lora",)  # trained with one held-out fold: it scores only that fold's dev clips
 AST_SAMPLES = 163_840  # 10.24 s at 16 kHz: one AST input; ast-clip cuts longer clips into pieces this long
 
 
@@ -403,10 +406,11 @@ def main(argv=None) -> int:
 
     c = sub.add_parser("score", help="score every window (or clip) with one model")
     c.add_argument("--data", type=Path, required=True, help="the folder prepare wrote")
-    c.add_argument("--model", choices=(*VARIANTS, "yamnet-ft"), required=True)
+    c.add_argument("--model", choices=(*VARIANTS, "yamnet-ft", "ast-lora"), required=True)
     c.add_argument("--weights", type=Path, help="local model folder (AST snapshot or YAMNet SavedModel); "
                    "yamnet-ft: FILE.h5[,FILE.h5...] that em11_finetune.py train wrote (several: their average)")
     c.add_argument("--code", type=Path, help="yamnet-ft: the folder em11_finetune.py code wrote")
+    c.add_argument("--adapter", type=Path, help="ast-lora: the adapters em11_ast.py train wrote")
     c.add_argument("--sets", default="curated,mixed,dev,everyday")
     c.add_argument("--out", type=Path, required=True)
     c.add_argument("--skip", type=Path, action="append", default=[], help="banks whose keys are already scored")

@@ -66,6 +66,28 @@ def _patches(length: int, patch: int, stride: int) -> int:
     return (length - patch) // stride + 1
 
 
+def load_ast(weights, torch, frames: int = 100):
+    """The pinned AST with its time position embeddings cut to ``frames`` (the 1 s variant when 100): (model on the
+    CPU, class names, digest of its weights). The head is the published one (527 classes)."""
+    from transformers import ASTForAudioClassification
+
+    pin = core.PINS["ast"]
+    digest = core.sha256_file(Path(weights) / pin["file"])
+    if digest != pin["sha256"]:
+        raise SystemExit(f"{pin['file']}: sha256 {digest}, expected {pin['sha256']}")
+    model = ASTForAudioClassification.from_pretrained(weights, torch_dtype=torch.float32)
+    cfg = model.config
+    if frames != cfg.max_length:
+        emb = model.audio_spectrogram_transformer.embeddings
+        freq = _patches(cfg.num_mel_bins, cfg.patch_size, cfg.frequency_stride)
+        full_t = _patches(cfg.max_length, cfg.patch_size, cfg.time_stride)
+        keep = _patches(frames, cfg.patch_size, cfg.time_stride)
+        emb.position_embeddings = torch.nn.Parameter(
+            cut_positions(emb.position_embeddings.data, freq, full_t, keep, torch.cat).contiguous())
+        cfg.max_length = frames
+    return model, [cfg.id2label[i] for i in range(cfg.num_labels)], digest
+
+
 def environment() -> dict:
     env = {"python": platform.python_version(), "machine": platform.machine(), "cpus": os.cpu_count(),
            "platform": platform.platform()}
@@ -129,38 +151,35 @@ class KerasYamnetScorer:
 
 class AstScorer:
     def __init__(self, variant: str, weights: Path, device: str = "cpu", precision: str = "fp32",
-                 threads: int | None = None):
+                 threads: int | None = None, adapter: Path | None = None):
         import torch
         import transformers
-        from transformers import ASTFeatureExtractor, ASTForAudioClassification
+        from transformers import ASTFeatureExtractor
         from transformers.utils import is_speech_available
 
         if threads:
             torch.set_num_threads(threads)
         if precision == "fp16" and not device.startswith("cuda"):
             raise SystemExit("half precision needs a CUDA device")
+        if variant == "ast-lora" and adapter is None:
+            raise SystemExit("ast-lora needs --adapter FILE.safetensors (em11_ast.py train wrote it)")
         pin = core.PINS["ast"]
-        digest = core.sha256_file(Path(weights) / pin["file"])
-        if digest != pin["sha256"]:
-            raise SystemExit(f"{pin['file']}: sha256 {digest}, expected {pin['sha256']}")
         self.torch, self.variant, self.device, self.half = torch, variant, device, precision == "fp16"
         self.kind = "clip" if variant == "ast-clip" else "window"
-        model = ASTForAudioClassification.from_pretrained(weights, torch_dtype=torch.float32)
-        cfg = model.config
-        frames = 100 if variant == "ast-cut1s" else cfg.max_length
-        if variant == "ast-cut1s":
-            emb = model.audio_spectrogram_transformer.embeddings
-            freq = _patches(cfg.num_mel_bins, cfg.patch_size, cfg.frequency_stride)
-            full_t = _patches(cfg.max_length, cfg.patch_size, cfg.time_stride)
-            keep = _patches(frames, cfg.patch_size, cfg.time_stride)
-            emb.position_embeddings = torch.nn.Parameter(
-                cut_positions(emb.position_embeddings.data, freq, full_t, keep, torch.cat).contiguous())
-            cfg.max_length = frames
+        frames = 100 if variant in ("ast-cut1s", "ast-lora") else 1024
+        model, labels, digest = load_ast(weights, torch, frames)
+        self.direct = variant == "ast-lora"  # it has one output per reaction, not AudioSet classes
+        if self.direct:
+            import em11_ast
+
+            em11_ast.apply_adapter(model, torch, adapter)
+            labels = list(core.REACTIONS)
         self.model = model.eval().to(device)
         self.features = ASTFeatureExtractor.from_pretrained(weights, max_length=frames)
-        self.labels = [cfg.id2label[i] for i in range(cfg.num_labels)]
-        self.name = f"{pin['repo']}@{pin['revision'][:12]}:{variant}"
+        self.labels = labels
+        self.name = f"{pin['repo']}@{pin['revision'][:12]}:{variant}" + (f":{Path(adapter).stem}" if self.direct else "")
         self.meta = {"model": self.name, "weights_sha256": digest, "frames": frames, "precision": precision,
+                     "adapter_sha256": core.sha256_file(adapter) if self.direct else None,
                      "torch": torch.__version__, "transformers": transformers.__version__,
                      "fbank": "torchaudio kaldi" if is_speech_available() else "numpy",
                      "device": device, "threads": threads or torch.get_num_threads(),
@@ -188,14 +207,14 @@ class AstScorer:
         return np.concatenate([self._run(pieces[i:i + batch]) for i in range(0, len(pieces), batch)]).max(axis=0)
 
 
-def make_scorer(variant: str, weights, device: str, precision: str, threads: int | None = None, code=None):
+def make_scorer(variant: str, weights, device: str, precision: str, threads: int | None = None, code=None, adapter=None):
     if variant == "yamnet":
         return YamnetScorer(weights, device, threads)
     if variant == "yamnet-ft":
         return KerasYamnetScorer(weights, code, device, threads)
     if weights is None:
         raise SystemExit(f"{variant} needs --weights (the AST snapshot folder)")
-    return AstScorer(variant, weights, device, precision, threads)
+    return AstScorer(variant, weights, device, precision, threads, adapter)
 
 
 def _load(data: Path, limit, selection=None):
@@ -219,7 +238,7 @@ def score(args) -> dict:
     shard_i, shard_n = (int(v) for v in args.shard.split("/"))
     skip = set(core.load_bank(*args.skip)[0]) if args.skip else set()
     scorer = make_scorer(args.model, args.weights, args.device, args.precision, getattr(args, "threads", None),
-                         getattr(args, "code", None))
+                         getattr(args, "code", None), getattr(args, "adapter", None))
     streams = core.streams(selection, sets if scorer.kind == "window" else [s for s in sets if s != "mixed"])
     used = sorted({f"{s.split}/{s.fname}" for s in streams} | {f"{s.split}/{s.background}" for s in streams if s.background})
     verify_inputs(data, manifest, used)
@@ -233,7 +252,7 @@ def score(args) -> dict:
                    else np.stack([scorer.clip(pcm) for pcm in batch_items]))
         model_s += time.perf_counter() - t
         keys.extend(batch_keys)
-        rows.append(core.reaction_scores(vectors, scorer.labels))
+        rows.append(vectors if getattr(scorer, "direct", False) else core.reaction_scores(vectors, scorer.labels))
         if args.full:
             full.append(vectors.astype(np.float16))
 

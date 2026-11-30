@@ -1,7 +1,7 @@
 """The EM-11 Kaggle notebooks (server/tools/kaggle/*.ipynb) without Kaggle, GPUs or models.
 
-A full notebook 2 or 3 run takes hours, so a mistake in its own code (a wrong flag, shard or file
-name, or resume that reuses the wrong files) must show here, not on Kaggle. Notebooks 2 and 3 run
+A full notebook 2, 3 or 4 run takes hours, so a mistake in its own code (a wrong flag, shard or file
+name, or resume that reuses the wrong files) must show here, not on Kaggle. Notebooks 2, 3 and 4 run
 cell by cell: each command they give the tools goes through the tool's real argument parser and
 writes a stand-in output; git, pip, GPUs and models are never touched. Kaggle keeps no output of a
 version that ends in an error, so after the preflight a failed stage must not fail the notebook.
@@ -12,6 +12,7 @@ import hashlib
 import io
 import subprocess
 import json
+import os
 import sys
 import tarfile
 import time
@@ -27,13 +28,14 @@ TOOLS = ROOT / "server/tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
+import em11_ast  # noqa: E402
 import em11_compare as core  # noqa: E402
 import em11_finetune as ft  # noqa: E402
 
 CREATED = "2026-11-27T10:00:00+00:00"
 
 
-NOTEBOOKS = ["em11-prepare.ipynb", "em11-compare.ipynb", "em11-finetune.ipynb"]
+NOTEBOOKS = ["em11-prepare.ipynb", "em11-compare.ipynb", "em11-finetune.ipynb", "em11-ast-finetune.ipynb"]
 
 
 def code_cells(name):
@@ -573,3 +575,309 @@ def test_a_finetune_stage_that_fails_after_the_preflight_still_lets_the_notebook
 def test_a_finetune_preflight_failure_stops_the_notebook_before_any_long_stage(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="preflight-train-head-1 failed"):
         run_finetune(tmp_path, monkeypatch, fail=["head-1"])
+
+
+# ---- notebook 4: AST with LoRA -----------------------------------------------------------------
+
+class AstStand(FinetuneStand):
+    """Notebook 4's commands: em11_ast.py through its real argument parser, and the LoRA scorer through
+    em11_compare's; every output is a stand-in. ``sources`` fail inside ``added``, which still succeeds."""
+
+    def __init__(self, monkeypatch, fail=(), sources=()):
+        super().__init__(monkeypatch, fail)
+        self.sources = sources
+        for name in em11_ast.COMMANDS:
+            monkeypatch.setitem(em11_ast.COMMANDS, name, getattr(self, f"_ast_{name}"))
+
+    def ast_tool(self, argv):
+        argv = [str(a) for a in argv]
+        stem = Path(argv[argv.index("--out") + 1]).stem
+        if stem in self.fail:
+            self.ran.append(("failed", stem))
+            return False
+        assert em11_ast.main(argv) == 0
+        return True
+
+    def _ast_added(self, a):
+        failed = {s: "RuntimeError: the link changed" for s in self.sources}
+        if not os.environ.get(a.key_env):
+            failed["freesound"] = "RuntimeError: no Freesound key (FREESOUND_KEY is not set)"
+        assert all((a.tmp / f).exists() for f in self.kept()), "the preflight's downloads were not kept"
+        if a.keep_downloads:
+            a.tmp.mkdir(parents=True, exist_ok=True)
+            (a.tmp / "vocalsound_16k.zip").write_text("")
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / "manifest.json").write_text(json.dumps({
+            "created": CREATED, "files": {}, "credits": {}, "failed": failed, "seconds": 1,
+            "sources": {s: {"used": 2, "failed": {}} for s in em11_ast.SOURCES if s not in failed}}))
+        self.ran.append(("added", a.limit, a.tmp.name, a.keep_downloads))
+
+    def kept(self):
+        return ["vocalsound_16k.zip"] if any(r[0] == "added" for r in self.ran) else []
+
+    def _ast_train(self, a):
+        assert a.device.startswith("cuda:") and int(a.device.split(":")[1]) < 2, a.device
+        assert a.uploaders.exists()
+        extra = bool(a.extra and json.loads((a.extra / "manifest.json").read_text()))
+        added = json.loads((a.added / "manifest.json").read_text()) if a.added else None
+        lora(a.out, selection=str(a.selection) if a.selection else None, extra={"clips": 9} if extra else None, folds=a.folds,
+             fold=a.fold, epochs=a.epochs, added=added)
+        self.ran.append(("train", a.out.stem, a.fold, a.folds, a.epochs, extra, added is not None))
+
+    def _handle(self, a):
+        if a.cmd != "score":
+            return super()._handle(a)
+        assert int(a.device.split(":")[1]) < 2, a.device
+        i, n = map(int, a.shard.split("/"))
+        assert 0 <= i < n
+        scorer = {}
+        if a.model == "ast-lora":
+            assert a.adapter.exists(), f"{a.out.name}: scored with adapters no stage wrote"
+            scorer = {"adapter_sha256": sha(a.adapter)}
+        bank(a.out, a.model, selection=str(a.selection) if a.selection else None, sets=a.sets.split(","), shard=a.shard, scorer=scorer)
+        self.ran.append(("score", a.out.name, a.model, a.sets, a.shard, a.selection.name if a.selection else None))
+        return 0
+
+    def sh(self, *cmd, check=True, cwd=None, tail=None):
+        cmd = [str(c) for c in cmd]
+        assert not any("secret-key" in c for c in cmd), "the Freesound key must not be on a command line"
+        if len(cmd) > 1 and cmd[1].endswith("em11_ast.py"):
+            if not self.ast_tool(cmd[2:]) and check:
+                raise subprocess.CalledProcessError(1, cmd)
+            return 0
+        return super().sh(*cmd, check=check, cwd=cwd, tail=tail)
+
+    out = staticmethod(Stand.out)
+
+    def popen(self, cmd, stdout=None, stderr=None, cwd=None):
+        if not str(cmd[1]).endswith("em11_ast.py"):
+            return super().popen(cmd, stdout, stderr, cwd)
+        code = 0 if self.ast_tool(cmd[2:]) else 1
+        stdout.write("done\n" if not code else "RuntimeError: stand-in failure\n")
+        stdout.flush()
+        return types.SimpleNamespace(returncode=code, poll=lambda: code, terminate=lambda: None)
+
+
+def lora(path, epochs=4, fold=0, added=None, **meta):
+    """Stand-in adapters with the .json em11_ast.py train writes beside them."""
+    model(path, fold=fold, history=[{"val_map": 0.5}] * (epochs + 1), added=added, trainable=225_798,
+          train_positives={"gasp": 7}, **meta)
+
+
+ALL_ADDED = {"sources": {s: {} for s in em11_ast.SOURCES}, "failed": {}}
+
+
+def finetune_output(folder):
+    """The output of a finished notebook 3 run, as notebook 4 needs it."""
+    for d in ("banks", "timing"):
+        (folder / d).mkdir(parents=True)
+    bank(folder / "banks/yamnet.npz", "yamnet", sets=list(core.SETS), shard="0/1")
+    for g in range(2):
+        bank(folder / f"banks/head-eval-{g}.npz", "yamnet-ft", sets=["curated", "mixed", "everyday"], shard=f"{g}/2")
+    for k in range(5):
+        bank(folder / f"banks/head-dev-{k}.npz", "yamnet-ft", sets=["dev"], shard="0/1", selection=f"/kaggle/working/folds/fold-{k}.json")
+    bank(folder / "banks/full-eval-0.npz", "yamnet-ft", sets=["curated", "mixed", "everyday"], shard="0/2")  # not compared here
+    (folder / "timing/yamnet-cpu2.json").write_text("{}")
+
+
+def run_ast(tmp_path, monkeypatch, fail=(), sources=(), key="secret-key", finetune=finetune_output, **attached):
+    """Run em11-ast-finetune.ipynb cell by cell with stand-ins; ``attached`` are name=function(folder) that fill
+    more attached outputs. Returns the notebook's names, the stand-ins and the Kaggle working folder."""
+    places = {p: tmp_path / Path(p).name for p in ("/kaggle/working", "/kaggle/input", "/tmp/encoremoment", "/tmp/em11-data", "/tmp/ast",
+                                                   "/tmp/em11-extra", "/tmp/em11-added", "/tmp/preflight")}
+    for p in places.values():
+        p.mkdir()
+    places["/tmp/em11-uploaders.json"] = tmp_path / "em11-uploaders.json"
+    manifest = {"limit": None, "files": {"x": 1}, "created": CREATED, "checks": {"copy_used": True}, "selection": {}}
+    prepared = tmp_path / "input/notebooks/me/prepare"
+    prepared.mkdir(parents=True)
+    with tarfile.open(prepared / "em11-data.tar", "w") as t:
+        for name, text in (("manifest.json", json.dumps(manifest)), ("verify-report.md", "ok\n"),
+                           ("code.json", json.dumps({"repo": "https://example.invalid/repo.git", "commit": "c"}))):
+            info = tarfile.TarInfo(f"em11-data/{name}")
+            info.size = len(text.encode())
+            t.addfile(info, io.BytesIO(text.encode()))
+    if finetune:
+        finetune(tmp_path / "input/notebooks/me/finetune")
+    for name, fill in attached.items():
+        fill(tmp_path / "input/notebooks/me" / name)
+
+    stand = AstStand(monkeypatch, fail, sources)
+    for var in ("TF_CPP_MIN_LOG_LEVEL", "FREESOUND_KEY"):
+        monkeypatch.setenv(var, "")
+    client = types.SimpleNamespace(get_secret=lambda name: key) if key is not None else None
+    monkeypatch.setitem(sys.modules, "kaggle_secrets", types.SimpleNamespace(UserSecretsClient=lambda: client) if client else None)
+    monkeypatch.setitem(sys.modules, "IPython.display", types.SimpleNamespace(Markdown=str, display=lambda *a: None))
+    ns = {"__name__": "__main__"}
+    for i, code in enumerate(code_cells("em11-ast-finetune.ipynb")):
+        for a, b in places.items():
+            code = code.replace(a, str(b))
+        exec(compile(code, f"cell {i}", "exec"), ns)
+        if "def on_gpus" in code:
+            ns.update(sh=stand.sh, out=stand.out, venv=lambda name, requirements: f"/venv-{name}/bin/python",
+                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2),
+                      time=types.SimpleNamespace(time=time.time, sleep=lambda s: None))
+    return ns, stand, places["/kaggle/working"]
+
+
+HEAD = ["head-eval-0", "head-eval-1", *(f"head-dev-{k}" for k in range(5))]
+
+
+def test_ast_notebook_preflights_then_trains_scores_and_compares(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_ast(tmp_path, monkeypatch)
+
+    log = capsys.readouterr().out
+    assert "secret-key" not in log and ns["KEY"]
+    assert log.index("PREFLIGHT PASSED") < log.index("started train\n")
+    preflight, main = split_run(stand)
+    assert ("extra", 4) in preflight and ("added", 2, "em11-added-tmp", True) in preflight and ("folds", 2, True) in preflight
+    assert [r for r in preflight if r[0] == "train"] == [("train", "ast-lora", 0, 2, 1, True, True)]
+    assert {r[1]: r[2:] for r in preflight if r[0] == "score"} == {
+        "cut1s-0.npz": ("ast-cut1s", "curated,mixed,dev,everyday", "0/1", "selection.json"),
+        "ast-lora-eval-0.npz": ("ast-lora", "curated,mixed,everyday", "0/1", "selection.json"),
+        "ast-lora-dev.npz": ("ast-lora", "dev", "0/1", "fold-0.json")}
+    assert preflight[-1] == ("analyze", {"yamnet": ["yamnet"], "yamnet-head": HEAD, "ast-cut1s": ["cut1s-0"],
+                                         "ast-lora": ["ast-lora-eval-0", "ast-lora-dev"]}, True, {})
+
+    assert ("extra", None) in main and ("added", None, "em11-added-tmp", False) in main
+    assert [r for r in main if r[0] == "train"] == [("train", "ast-lora", 0, 5, 4, True, True)]
+    assert {r[1]: r[2:] for r in main if r[0] == "score"} == {
+        **{f"cut1s-{g}.npz": ("ast-cut1s", "curated,mixed,dev,everyday", f"{g}/2", None) for g in range(2)},
+        **{f"ast-lora-eval-{g}.npz": ("ast-lora", "curated,mixed,everyday", f"{g}/2", None) for g in range(2)},
+        "ast-lora-dev.npz": ("ast-lora", "dev", "0/1", "fold-0.json")}
+    assert [r[1] for r in main if r[0] == "timing"] == ["cut1s-t4.json", "cut1s-cpu2.json"]
+    assert main[-1] == ("analyze", {"yamnet": ["yamnet"], "yamnet-head": HEAD, "ast-cut1s": ["cut1s-0", "cut1s-1"],
+                                    "ast-lora": ["ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev"]}, False, {})
+    assert json.loads((work / "results/training.json").read_text())["fold"] == 0
+    run = json.loads((work / "results/run.json").read_text())
+    assert run["complete"] is True and run["notes"] == [] and "RUN COMPLETE" in log
+    assert "Note" not in (work / "results/report.md").read_text()
+    assert not any("secret-key" in f.read_text(errors="replace") for f in work.rglob("*") if f.is_file())
+
+
+@pytest.mark.parametrize("key", [None, "", "  "])
+def test_ast_notebook_without_a_freesound_key_trains_without_the_gasps_and_says_so(tmp_path, monkeypatch, capsys, key):
+    ns, stand, work = run_ast(tmp_path, monkeypatch, key=key)
+    log = capsys.readouterr().out
+    assert log.index("No FREESOUND_KEY secret") < log.index("PREFLIGHT PASSED") and not ns["FAILED"]
+    assert "Training without: freesound" in log
+    note = "this model was trained WITHOUT Freesound gasps (no FREESOUND_KEY secret)"
+    assert json.loads((work / "results/run.json").read_text())["notes"] == [note]
+    assert note in (work / "results/report.md").read_text() and "RUN COMPLETE" in log
+
+
+@pytest.mark.parametrize("fail, sources, failed, trained", [
+    # the extra clips cannot be fetched, or every added clip: training goes on without them
+    (["em11-extra"], (), {"extra": "CalledProcessError"}, (False, True)),
+    (["em11-added"], (), {"added": "CalledProcessError"}, (True, False)),
+    # two sources fail inside added: the third is used
+    ([], ("vocalsound", "freesound"), {"added vocalsound": "RuntimeError", "added freesound": "RuntimeError"}, (True, True)),
+    # AST as published cannot be scored on one GPU, nor timed: the others are compared
+    (["cut1s-1", "cut1s-t4"], (), {"cut1s-1": "exit 1", "timing cut1s-t4.json": "CalledProcessError", "analyze ast-cut1s": "left out: needs"}, (True, True)),
+])
+def test_an_ast_stage_that_fails_after_the_preflight_still_lets_the_notebook_finish(
+        tmp_path, monkeypatch, capsys, fail, sources, failed, trained):
+    ns, stand, work = run_ast(tmp_path, monkeypatch, fail=fail, sources=sources)  # no exception: Kaggle keeps the output
+
+    assert set(ns["FAILED"]) == set(failed)
+    assert all(ns["FAILED"][name].startswith(why) for name, why in failed.items())
+    _, main = split_run(stand)
+    assert [r[5:] for r in main if r[0] == "train"] == [trained]
+    assert main[-1][0] == "analyze" and ("ast-cut1s" in main[-1][1]) is ("cut1s-1" not in fail)
+    run = json.loads((work / "results/run.json").read_text())
+    assert run["complete"] is False and set(run["failed"]) == set(failed)
+    assert run["notes"] == ([] if trained[1] and not sources else ["this model was trained WITHOUT Freesound gasps"])
+    assert "RUN INCOMPLETE" in capsys.readouterr().out
+
+
+def test_ast_notebook_without_a_trained_model_keeps_its_other_scores(tmp_path, monkeypatch, capsys):
+    real = AstStand._ast_train
+
+    def only_preflight(self, a):  # the long training crashes
+        if not a.selection:
+            raise SystemExit("out of memory")
+        real(self, a)
+
+    monkeypatch.setattr(AstStand, "_ast_train", only_preflight)
+    monkeypatch.setattr(AstStand, "ast_tool", lambda self, argv, f=AstStand.ast_tool: _survives(f, self, argv))
+    ns, stand, work = run_ast(tmp_path, monkeypatch)
+    assert {"train", "ast-lora-eval-0", "ast-lora-eval-1", "ast-lora-dev", "analyze ast-lora", "analyze"} == set(ns["FAILED"])
+    assert ns["FAILED"]["ast-lora-dev"] == "not run: needs ast-lora.safetensors"
+    assert (work / "banks/cut1s-0.npz").exists() and not (work / "results/training.json").exists()
+    assert "RUN INCOMPLETE" in capsys.readouterr().out
+
+
+def _survives(f, self, argv):
+    try:
+        return f(self, argv)
+    except SystemExit:
+        return False
+
+
+def test_ast_notebook_stops_when_notebook_3s_scores_are_not_attached(tmp_path, monkeypatch):
+    def half(folder):
+        finetune_output(folder)
+        (folder / "banks/head-eval-1.npz").unlink()
+        (folder / "banks/head-dev-3.npz").unlink()
+        bank(folder / "banks/yamnet.npz", "yamnet", sets=list(core.SETS), created="another prepare run")
+
+    with pytest.raises(SystemExit, match=r"notebook 3's final output.*yamnet.npz, every share of head-eval.*head-dev-0..4"):
+        run_ast(tmp_path, monkeypatch, finetune=half)
+
+
+def test_an_ast_preflight_failure_stops_the_notebook_before_any_long_stage(tmp_path, monkeypatch):
+    with pytest.raises(RuntimeError, match="preflight-ast-lora-dev failed"):
+        run_ast(tmp_path, monkeypatch, fail=["ast-lora-dev"])
+
+
+def earlier_ast(folder, added=ALL_ADDED, created=CREATED, **meta):
+    """The output of an earlier run of notebook 4: copies of notebook 3's files, the model and its scores."""
+    finetune_output(folder)
+    (folder / "models").mkdir()
+    lora(folder / "models/ast-lora.safetensors", created=created, added=added, **meta)
+    digest = {"adapter_sha256": sha(folder / "models/ast-lora.safetensors")}
+    bank(folder / "banks/ast-lora-eval-0.npz", "ast-lora", sets=["curated", "mixed", "everyday"], shard="0/2", scorer=digest)
+    bank(folder / "banks/ast-lora-eval-1.npz", "ast-lora", shard="1/2", scorer={"adapter_sha256": "another model"})
+    bank(folder / "banks/ast-lora-dev.npz", "ast-lora", shard="0/1", scorer=digest, selection="/kaggle/working/folds/fold-0.json")
+
+
+def compare_output(folder):
+    """Notebook 2's output: AST as published, complete, with its timings."""
+    for d in ("banks", "timing"):
+        (folder / d).mkdir(parents=True)
+    for g in range(2):
+        bank(folder / f"banks/cut1s-{g}.npz", "ast-cut1s", sets=list(core.SETS), shard=f"{g}/2")
+    (folder / "timing/cut1s-t4.json").write_text("{}")
+    (folder / "timing/cut1s-cpu2.json").write_text("{}")
+
+
+def test_ast_notebook_reuses_notebook_2s_scores_and_an_earlier_runs_model(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_ast(tmp_path, monkeypatch, compare=compare_output, earlier=earlier_ast)
+    assert {"cut1s-0.npz", "cut1s-1.npz", "cut1s-t4.json", "cut1s-cpu2.json", "ast-lora.safetensors", "ast-lora-eval-0.npz",
+            "ast-lora-dev.npz", "yamnet.npz"} <= set(ns["REUSED"])
+    _, main = split_run(stand)
+    assert [r[1] for r in main if r[0] == "score"] == ["ast-lora-eval-1.npz"]  # the one scored with another model
+    assert not any(r[0] in ("train", "extra", "added", "timing") for r in main)
+    run = json.loads((work / "results/run.json").read_text())
+    assert run["complete"] is True and run["notes"] == []
+    assert "the model is kept from an earlier run" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("key, meta, reused", [
+    ("secret-key", {"added": {"sources": {}, "failed": {"freesound": "no key"}}}, False),  # the key is here now: train with the gasps
+    (None, {"added": {"sources": {}, "failed": {"freesound": "no key"}}}, True),
+    (None, {"added": {"sources": {}, "failed": {"vocalsound": "link"}}}, False),
+    ("secret-key", {"added": None}, False),
+    ("secret-key", {"extra": None}, False),
+    ("secret-key", {"epochs": 1}, False),
+    ("secret-key", {"fold": 1}, False),
+    ("secret-key", {"folds_sha256": "other folds"}, False),
+    ("secret-key", {"created": "another prepare run"}, False),
+    ("secret-key", {"selection": "/tmp/preflight/selection.json"}, False),
+])
+def test_ast_notebook_reuses_only_a_model_trained_the_same_way(tmp_path, monkeypatch, key, meta, reused):
+    ns, stand, work = run_ast(tmp_path, monkeypatch, key=key, earlier=lambda folder: earlier_ast(folder, **meta))
+    _, main = split_run(stand)
+    assert ("ast-lora.safetensors" in ns["REUSED"]) is reused
+    assert any(r[0] == "train" for r in main) is not reused
+    assert any(r[1] == "ast-lora-dev.npz" for r in main if r[0] == "score") is not reused

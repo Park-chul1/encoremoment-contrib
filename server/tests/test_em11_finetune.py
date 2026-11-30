@@ -18,8 +18,9 @@ if str(TOOLS) not in sys.path:
 import em11_compare as core  # noqa: E402
 import em11_compare_analysis as analysis  # noqa: E402
 import em11_compare_models as models  # noqa: E402
-import em11_eval as em11  # noqa: E402
 import em11_finetune as ft  # noqa: E402
+
+em11 = ft.em11  # the copy the tool uses: test_em11_eval.py puts another one in sys.modules
 
 
 def selection(groups):

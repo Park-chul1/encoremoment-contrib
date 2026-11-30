@@ -3,6 +3,7 @@
 Status (2026-11-29): the notebooks ran on Kaggle (2026-11-28 and 29). Section 6 has the results of the
 comparison. Section 7 describes a third notebook that fine-tunes YAMNet, and has the results of its final
 run: `yamnet-head` is better than the server's YAMNet by the bar set before the run, `yamnet-full` is not.
+Section 8 describes a fourth notebook that fine-tunes AST with LoRA. It has not run yet.
 
 `docs/em-11-evaluation.md` measured the server's detector (YAMNet, `detector-v3`) on 280 FSD50K eval
 clips. Laughter recall is weak there (13 of 40). This comparison asks three questions on a much
@@ -630,4 +631,99 @@ python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code C
 python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-0.h5 --sets curated,everyday --device cuda:0 --out banks/head-single-0.npz
 python server/tools/em11_compare.py score --data DATA --model yamnet-ft --code CODE --weights models/head-final.h5 --sets curated,mixed,everyday --device cuda:0 --out banks/head-eval-0.npz
 python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=banks/head-eval-0.npz,banks/head-dev-0.npz,banks/head-dev-1.npz,banks/head-dev-2.npz,banks/head-dev-3.npz,banks/head-dev-4.npz --single yamnet-head=banks/head-single-0.npz,banks/head-single-1.npz,banks/head-single-2.npz,banks/head-single-3.npz,banks/head-single-4.npz --timing timing/yamnet-cpu2.json --out results
+```
+
+## 8. Fine-tuning AST with LoRA (notebook 4)
+
+Status: written and tested without models; not run yet, so there are no results. This is for a second,
+server-only version of the app (AST for sound), beside the YAMNet one. The team decided on 2026-11-26 that
+YAMNet stays the production model, so using AST on the server needs the team's agreement.
+
+AST ranks reactions better than YAMNet on whole clips, but loses much of that on the server's 0.975 s windows
+(section 6: gasp AP .341 on 1 s input, .482 on whole clips). It was pretrained on 10 s. Notebook 4 adapts it to
+the short window and to the six reactions, with more gasps to learn from.
+
+**What is trained.** One model, `ast-lora`, starting from `ast-cut1s` (section 1):
+
+- LoRA adapters (rank 6) on the query and value matrices of all 12 layers: 221 184 numbers.
+- A new output layer with one score per reaction (4 614 numbers). Its rows start as AST's own rows for
+  Laughter, Screaming, Gasp, Cheering, Applause and Shout, so before training it is close to `ast-cut1s`
+  (which takes the highest of several classes per reaction).
+- Everything else is frozen. The file is about 1 MB and goes on top of the published AST
+  (`models/ast-lora.safetensors`). On load the adapters are merged into the weights, so the time per window is
+  `ast-cut1s`'s, and the analysis charges it that.
+
+The input is what the server would give it: the 0.975 s window every 0.48 s, padded to 100 frames (1 s).
+
+**Training clips.**
+
+- The comparison's dev clips outside one fold (section 7's folds by uploader, fold 0 held out), and the same
+  extra FSD50K dev clips as in section 7, without the held-out fold's uploaders.
+- Gasps from **Freesound**, chosen by rules only; nobody listens to them. The title must say "gasp" (not
+  "gasping"), title and tags must not name another sound (breathing, coughing, screaming, music, animals, sexual
+  sounds and so on), 0.3 to 10 s, at most 8 per uploader, CC0 or CC BY only (no NC, no Sampling+). Never a clip
+  of FSD50K (dev or eval), an FSD50K eval uploader, or an uploader of the held-out fold or the validation
+  clips. Some will be mislabelled.
+- **VocalSound**: up to 300 each of coughs, sneezes, sniffs and throat clearing as "not a reaction", and up to
+  300 sighs, which count as "no reaction" except for gasp, where they are ignored. No laughs: FSD50K has many
+  already, and VocalSound's are posed.
+- **Zeroth-Korean**: up to 600 utterances of Korean speech, played behind clips. They are not training clips.
+- Eval clips are never trained on.
+
+Loss weights for the rarer reactions are computed from these counts. No clip is repeated.
+
+**Training.** A clip gives a random 5 s piece. A shorter clip starts at a random point of the window grid. Half
+of them play over a background at +10 or 0 dB (half of the backgrounds are Korean speech), and each is up to
+6 dB louder or quieter. A clip's score is its highest window score; the loss is binary cross-entropy.
+AdamW, learning rate 5e-4 (adapters) and 1e-3 (output layer), batches of 16, 4 epochs, mixed precision. A tenth
+of the FSD50K training clips (by uploader) is held out; the epoch with the best mean AP on it is kept, and epoch 0
+(nothing trained) is one of them. These settings were fixed before any result. The saved file, merged into a fresh
+AST, must give the model's own outputs, or the training stage fails.
+
+**Measured the same way.** The levels come from fold 0's dev clips, which the model never trained on, with section
+3's rule and at detector-v3's false-open budget (`ast-lora@v3budget`, YAMNet's budget on the same clips). The same
+model scores the eval clips through `ServerSession`. The report compares it with the server today, `yamnet-head`
+(section 7's final run) and `ast-cut1s`. Section 7's bar is used again: significantly more laughter (McNemar
+p < .05), not significantly fewer screams or gasps, and no more false events of any of the three.
+
+**Limits.**
+
+- One model, without a control: the report cannot say how much the new gasps, the negatives or the Korean speech
+  helped on their own, only what the whole recipe gives.
+- The levels come from a fifth of the dev clips (about 11 gasps), so they are noisier than the other models'.
+- The delay charged is AST's time per window on a T4. On two CPU threads it is 141 ms per window; whether the
+  server has a GPU is a separate question.
+- Section 7's limits hold: the eval clips have been looked at in every run, and they are not a living-room audience.
+- Licences: the Freesound gasps are CC0 or CC BY (`results/training.json` lists author, licence and link of each
+  under `added.credits`), VocalSound and Zeroth are CC BY-SA 4.0 and CC BY 4.0, and FSD50K's open question (section 7)
+  stays. Settle them before the model serves anyone outside the team.
+
+**Running it** (`server/tools/kaggle/em11-ast-finetune.ipynb`, GPU T4 ×2)
+
+1. Get a free API key at https://freesound.org/apiv2/apply and add it in the notebook under Add-ons → Secrets as
+   `FREESOUND_KEY` (attached to the notebook). Without it, it trains without the Freesound gasps and the report
+   says so. The key is sent only to the Freesound API and is never printed.
+2. Import the notebook as in section 5. Settings: Accelerator *GPU T4 x2*; Internet *On*; Environment *Pin to
+   original environment*.
+3. Add Input → Your Work → notebook 1's **full** output and **notebook 3's final output** (both required).
+   Notebook 2's output is optional; without it AST as published is scored again (about 25 minutes).
+4. Save Version → *Save & Run All (Commit)*. It is expected to take 2 to 3 hours. The preflight runs every stage on
+   a few clips first. After `PREFLIGHT PASSED` the notebook always finishes. A source that fails (a moved
+   link, say) is recorded in `results/run.json` and training goes on without it.
+5. Download `results/` and `models/`.
+
+A run that did not complete continues when its output is attached. The model is reused only when it was made from the
+same prepared data and folds, with the extra clips, with as many epochs, and with every added source (a
+missing Freesound key excepted, while the key is still missing), and its score files only with that very model.
+
+`server/tests/test_em11_ast.py` tests the added clips, the training sounds and the loss weights without torch or
+the network; the LoRA training runs only on Kaggle, first in the preflight. `server/tests/test_em11_notebooks.py`
+runs notebook 4 cell by cell with stand-ins.
+
+```bash
+FREESOUND_KEY=... python server/tools/em11_ast.py added --out ADDED
+python server/tools/em11_ast.py train --data DATA --weights AST --uploaders uploaders.json --fold 0 --extra EXTRA --added ADDED --out models/ast-lora.safetensors --device cuda:0
+python server/tools/em11_compare.py score --data DATA --model ast-lora --weights AST --adapter models/ast-lora.safetensors --sets curated,mixed,everyday --device cuda:0 --out banks/ast-lora-eval-0.npz
+python server/tools/em11_compare.py score --data DATA --model ast-lora --weights AST --adapter models/ast-lora.safetensors --sets dev --selection folds/fold-0.json --device cuda:0 --out banks/ast-lora-dev.npz
+python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamnet.npz --bank yamnet-head=... --bank ast-cut1s=... --bank ast-lora=banks/ast-lora-eval-0.npz,banks/ast-lora-dev.npz --timing timing/yamnet-cpu2.json --timing timing/cut1s-t4.json --out results
 ```
