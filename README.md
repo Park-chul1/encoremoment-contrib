@@ -1,4 +1,4 @@
-# Encore Moment: PC-Based Audience Reaction Capture
+# Encore Moment: Audience Reaction Capture
 
 <p align="center">
   <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="480" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
@@ -43,21 +43,7 @@ For a demonstration, the Chrome prototype substitutes shared-tab audio and frame
 
 ## 🔗 Links
 
-[Encore Moment | Architecture](docs/architecture.md)
-
-[Encore Moment | R1–R11 Acceptance Record](docs/em-28-acceptance.md)
-
-[Encore Moment | Submission C/D - PDF (Architecture Design & Implementation)](documents/encore_moment_submission_cd.pdf)
-
-[Encore Moment | Submission B - PDF](documents/encore_moment_submission_b_.pdf)
-
-[Encore Moment | Submission B - LaTeX](documents/submission-b/)
-
-[Encore Moment | Submission A - PDF](documents/encore_moment_submission_a.pdf)
-
-[Encore Moment | Submission A - LaTeX](documents/submission-a/)
-
-[Encore Moment | All Submission Documents](documents/README.md)
+https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097
 
 To build a submission PDF, install a LaTeX distribution with `latexmk`, then run `cd documents/submission-b && latexmk -pdf main.tex` (or `submission-a`). Alternatively, upload the complete ZIP to Overleaf and select `submission-b/main.tex` as the main document. GitHub publication is separate from the course LMS submission and printed copy.
 
