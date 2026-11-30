@@ -711,8 +711,10 @@ p < .05), not significantly fewer screams or gasps, and no more false events of 
    Notebook 2's output is optional; without it AST as published is scored again (about 25 minutes).
 4. Save Version → *Save & Run All (Commit)*. It is expected to take 2 to 3 hours. The preflight runs every stage on
    a few clips first (its comparison leaves out the clips over playback: with few clips they get other playback than
-   in notebook 3's files). After `PREFLIGHT PASSED` the notebook always finishes. A source that fails (a moved
-   link, say) is recorded in `results/run.json` and training goes on without it.
+   in notebook 3's files), with the real training batch size. After `PREFLIGHT PASSED` the notebook always finishes.
+   A source that fails (a moved link, say) is recorded in `results/run.json` and training goes on without it.
+   Every download must be as long as the server announced and match its checksum where one is known; one that is cut
+   off or refused for now is tried again, five times in all. FSD50K's label and metadata files come from Zenodo once, at the start.
 5. Download `results/` and `models/`.
 
 A run that did not complete continues when its output is attached. The model is reused only when it was made from the

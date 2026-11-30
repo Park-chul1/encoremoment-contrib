@@ -200,7 +200,7 @@ def offline(tmp_path, monkeypatch):
     """No network and no ffmpeg: downloads write what ``pages`` says, conversion copies."""
     pages, asked = {}, []
 
-    def download(url, dest, *, retries=5, max_bytes=None):
+    def download(url, dest, *, retries=5, max_bytes=None, md5=None, sha256=None):
         asked.append(url)
         if url not in pages:
             raise RuntimeError(f"no such page: {url}")
@@ -310,6 +310,16 @@ def test_vocalsound_names_the_authors_archive_when_it_is_used(tmp_path, offline)
     pages[tool.VOCALSOUND_URL] = vocalsound_zip()
     m = run_added(tmp_path, "--sources", "vocalsound")
     assert m["sources"]["vocalsound"]["archive"] == "the authors' 16 kHz archive" and asked == [tool.VOCALSOUND_URL]
+
+
+def test_a_source_that_gives_no_clip_at_all_counts_as_failed(tmp_path, offline):
+    pages, _ = offline
+    f = io.BytesIO()
+    with zipfile.ZipFile(f, "w") as z:
+        z.writestr("audio/other-name.wav", wav_bytes())
+    pages[tool.VOCALSOUND_URL] = f.getvalue()
+    m = run_added(tmp_path, "--sources", "vocalsound")
+    assert "no clip could be used" in m["failed"]["vocalsound"] and m["files"] == m["sources"] == {}
 
 
 def test_korean_speech_comes_from_many_speakers(tmp_path, offline, monkeypatch):

@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import wave
 import zipfile
@@ -32,6 +33,8 @@ import em11_eval as em11
 
 AUDIO_EXT = {".wav", ".flac", ".ogg", ".mp3", ".m4a", ".aiff", ".aif"}
 USER_AGENT = "encore-eval/1"
+WAITS = (2, 5, 15, 40)  # seconds before a download is tried again
+FOR_GOOD = (400, 401, 404, 410)  # HTTP errors that another try does not change
 
 
 # ---- one file -----------------------------------------------------------------------------
@@ -88,24 +91,61 @@ def index_copy(root: Path) -> tuple[dict[str, Path], dict]:
                    "extensions": dict(exts), "folders": dict(dirs.most_common(12))}
 
 
-def download(url: str, dest: Path, *, retries: int = 5, max_bytes: int | None = None) -> Path:
+class TooLarge(RuntimeError):
+    """More bytes than a download may have: another try gives the same."""
+
+
+def _receive(url: str, part: Path, max_bytes: int | None, hashes: list) -> int:
+    """The body of ``url`` into ``part``; returns its size. A body shorter than the server announced is an error here:
+    ``resp.read(n)`` returns what came when the connection ends early, and says nothing."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(part, "wb") as f:
+        announced, copied = resp.headers.get("Content-Length"), 0
+        for block in iter(lambda: resp.read(1 << 20), b""):
+            copied += len(block)
+            if max_bytes and copied > max_bytes:
+                raise TooLarge(f"{url}: more than {max_bytes} bytes")
+            f.write(block)
+            for h in hashes:
+                h.update(block)
+    if announced is not None and copied != int(announced):
+        raise RuntimeError(f"cut off: {copied} of {announced} bytes")
+    return copied
+
+
+def _wait(exc: Exception, attempt: int) -> int:
+    """Seconds before the next try: what a busy server asks for (at most two minutes), a minute when it has had too many
+    requests (Hugging Face counts them over five minutes) and does not say, or WAITS."""
+    http = isinstance(exc, urllib.error.HTTPError)
+    asked = exc.headers.get("Retry-After") if http and exc.headers else None
+    if asked and asked.isdigit():
+        return min(int(asked), 120)
+    return 60 if http and exc.code == 429 else WAITS[min(attempt, len(WAITS) - 1)]
+
+
+def download(url: str, dest: Path, *, retries: int = 5, max_bytes: int | None = None, md5: str | None = None,
+             sha256: str | None = None) -> Path:
+    """A file that is all there: as long as the server announced and, where given, with that checksum. One that is cut
+    off or damaged on the way is downloaded again, like one that fails; ``dest`` is only ever a whole file."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    part, want = dest.with_suffix(".part"), {k: v for k, v in (("md5", md5), ("sha256", sha256)) if v}
     for attempt in range(retries):
+        hashes = {k: hashlib.new(k) for k in want}
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=120) as resp, open(dest.with_suffix(".part"), "wb") as f:
-                copied = 0
-                for block in iter(lambda: resp.read(1 << 20), b""):
-                    copied += len(block)
-                    if max_bytes and copied > max_bytes:
-                        raise RuntimeError(f"{url}: more than {max_bytes} bytes")
-                    f.write(block)
-            dest.with_suffix(".part").replace(dest)
+            size = _receive(url, part, max_bytes, list(hashes.values()))
+            for k, h in hashes.items():
+                if h.hexdigest() != want[k]:
+                    raise RuntimeError(f"{dest.name}: {k} {h.hexdigest()}, expected {want[k]} ({size} bytes)")
+            part.replace(dest)
             return dest
-        except Exception:
-            if attempt == retries - 1:
+        except Exception as exc:
+            part.unlink(missing_ok=True)
+            final = isinstance(exc, TooLarge) or (isinstance(exc, urllib.error.HTTPError) and exc.code in FOR_GOOD)
+            if final or attempt == retries - 1:
                 raise
-            time.sleep(2 ** attempt)
+            wait = _wait(exc, attempt)
+            print(f"{dest.name}: {type(exc).__name__}: {exc}; trying again in {wait} s", flush=True)
+            time.sleep(wait)
     raise AssertionError("unreachable")
 
 
@@ -127,10 +167,7 @@ def fetch_mirror(split: str, fname: str, tmp: Path) -> Path:
 def ground_truth(dest: Path) -> Path:
     """FSD50K's labels from Zenodo, checked against the published MD5. Returns the folder with eval.csv."""
     pin = core.PINS["ground_truth"]
-    zpath = download(pin["url"], dest / "FSD50K.ground_truth.zip", max_bytes=10_000_000)
-    md5 = hashlib.md5(zpath.read_bytes()).hexdigest()
-    if md5 != pin["md5"]:
-        raise RuntimeError(f"FSD50K.ground_truth.zip: md5 {md5}, expected {pin['md5']}")
+    zpath = download(pin["url"], dest / "FSD50K.ground_truth.zip", max_bytes=10_000_000, md5=pin["md5"])
     with zipfile.ZipFile(zpath) as z:
         z.extractall(dest)
     return next(p.parent for p in dest.rglob("eval.csv"))
