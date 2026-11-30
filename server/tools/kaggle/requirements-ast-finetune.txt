@@ -1,0 +1,4 @@
+# EM-11 AST fine-tuning (notebook 4): the AST environment of notebook 2 plus pyarrow, which reads the Korean
+# speech (Zeroth, parquet). Python 3.12 on a Kaggle T4.
+-r requirements-ast.txt
+pyarrow==17.0.0
