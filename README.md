@@ -1,19 +1,24 @@
-# Encore Moment
+# Encore Moment: PC-Based Audience Reaction Capture
 
-CSE406 Software Engineering · Group Encore · Hanyang University
+<p align="center">
+  <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="480" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
+  <em>By the time you hit record, the moment’s already over.</em>
+</p>
+
+<p align="center">CSE406 Software Engineering · Group Encore · Hanyang University</p>
+
+---
+
+## 💁🏻‍♂️ Proposal
 
 Encore Moment captures an audience's reactions while they watch something together. When a viewer laughs, screams, or gasps, it saves the moments before and after the reaction as a clip for review in Tonight's Highlights.
 
 This repository builds Encore Moment as a PC application, the platform where the team can access the camera, microphone, and playback audio that detection needs. The goal is to run the same flow on LG home devices such as a smart TV, the CLOiD home robot, and an LG gram laptop, so that people's reactions can be saved as memories wherever they are captured.
 
-<p>
-  <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="280" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
-  <em>By the time you hit record, the moment’s already over.</em>
-</p>
+---
 
-## System architecture
-
-![Target architecture. The PC sends microphone audio and sampled audience-camera frames to the server. The Kubernetes inference service detects reactions and signals the PC to save a local clip.](docs/images/system-architecture.svg)
+## ⚙️ System Architecture
+![Encore Moment System Architecture. The PC sends microphone audio and sampled audience-camera frames to the server. The Kubernetes inference service detects reactions and signals the PC to save a local clip.](docs/images/system-architecture.svg)
 
 The desktop client uses the viewer’s camera and microphone. The camera starts off. When the viewer enables it, the client keeps recent audience footage in a rolling disk buffer and sends sampled camera frames for analysis. The content player provides an echo-cancellation reference so the server can distinguish audience sounds from the soundtrack. With the camera off, microphone-based detection can still add events to the timeline.
 
@@ -23,7 +28,53 @@ The target server has a session API, a Redis work queue, an inference worker, an
 
 For a demonstration, the Chrome prototype substitutes shared-tab audio and frames for the desktop sensors. The native desktop demo uses fixtures for clip review. [Run the prototype](client/tab-demo/README.md) · [Desktop implementation](docs/architecture.md)
 
-## Quick start
+---
+
+## 📹 Video
+**Demo video coming soon.**
+
+<!-- Replace VIDEO_ID with the YouTube video ID once the demo is uploaded.
+<a href="https://www.youtube.com/watch?v=VIDEO_ID">
+  <img src="https://img.youtube.com/vi/VIDEO_ID/maxresdefault.jpg" alt="Watch the demo video" width="100%">
+</a>
+-->
+
+---
+
+## 🔗 Links
+
+[Encore Moment | Architecture](docs/architecture.md)
+
+[Encore Moment | R1–R11 Acceptance Record](docs/em-28-acceptance.md)
+
+[Encore Moment | Submission C/D - PDF (Architecture Design & Implementation)](documents/encore_moment_submission_cd.pdf)
+
+[Encore Moment | Submission B - PDF](documents/encore_moment_submission_b_.pdf)
+
+[Encore Moment | Submission B - LaTeX](documents/submission-b/)
+
+[Encore Moment | Submission A - PDF](documents/encore_moment_submission_a.pdf)
+
+[Encore Moment | Submission A - LaTeX](documents/submission-a/)
+
+[Encore Moment | All Submission Documents](documents/README.md)
+
+To build a submission PDF, install a LaTeX distribution with `latexmk`, then run `cd documents/submission-b && latexmk -pdf main.tex` (or `submission-a`). Alternatively, upload the complete ZIP to Overleaf and select `submission-b/main.tex` as the main document. GitHub publication is separate from the course LMS submission and printed copy.
+
+---
+
+## 👨🏻‍💻 Team Members
+
+| Name | Organization | Email |
+|------|---------------|-------|
+| Chul Park | Department of Information Systems, Hanyang University | [parkchul1@hanyang.ac.kr](mailto:parkchul1@hanyang.ac.kr) |
+| Pavel Kim | Department of Information Systems, Hanyang University | [skydish@hanyang.ac.kr](mailto:skydish@hanyang.ac.kr) |
+| Soyeon Seol | Department of Information Systems, Hanyang University | [ssy050915@hanyang.ac.kr](mailto:ssy050915@hanyang.ac.kr) |
+| Yujeong Heo | Department of Information Systems, Hanyang University | [gjdbwjd03@hanyang.ac.kr](mailto:gjdbwjd03@hanyang.ac.kr) |
+
+---
+
+## 🚀 Quick Start
 
 Run commands from the repository root unless noted otherwise. The full player targets **Ubuntu 24.04 / Python 3.12 / PySide6 6.8.3 / GStreamer 1.24**.
 
@@ -72,7 +123,9 @@ In normal mode, Start becomes available after the video's first playback anchor 
 Use `--clip-index /path/index.json` to select a saved clip index.
 The default is `artifacts/clip_index.json` in normal mode and `samples/clip_index.json` in demo mode.
 
-## Repository layout and responsibilities
+---
+
+## 📁 Repository Layout and Responsibilities
 
 ```text
 contracts/                  Shared PC/server message contract, fixtures, reference receiver, tests
@@ -111,7 +164,9 @@ The [EC2 model setup](deploy/models/README.md) installs YAMNet and MediaPipe Fac
 on a shared host for command-line inference testing; it does not run the session server.
 This integration does not add empty service skeletons or invent new APIs.
 
-## Current behavior and remaining work
+---
+
+## 📊 Current Behavior and Remaining Work
 
 | Component | Current behavior | Remaining work |
 |---|---|---|
@@ -127,7 +182,9 @@ A `ready` index entry assumes that export has already validated the file. The UI
 When the GStreamer echo probe is missing, the player reports it as unavailable. This must not be interpreted as completed AEC support.
 The server uses YAMNet, the team's 2026-11-05 decision recorded in the contract README; the design document still names PANNs. The model sits behind a one-function adapter (`server/encore_server/models.py`), so changing it changes no message.
 
-## Team workflow
+---
+
+## 🤝 Team Workflow
 
 **Use main as the shared baseline, short-lived feature branches for work, and main as the PR base.**
 Do not create a branch for every file edit. A reviewable task can contain multiple commits, with review fixes added to the same branch.
@@ -166,46 +223,11 @@ The following boundaries follow the roles in the design document; changes requir
 
 The design document does not yet assign facial analysis to an owner. Assign an owner in the ticket before implementation.
 
-## Validation
+---
+
+## ✅ Validation
 
 `python -m pytest -q` collects both the unittest-based contract/session tests and pytest-based clip tests.
 Windows may skip eight GStreamer-related tests. Ubuntu CI first checks the real media dependencies, then runs the player tests as well.
 GUI tests run offscreen and do not replace validation with real speakers, cameras, or microphones.
 Regenerate sample videos with `python scripts/make_samples.py` from the root (FFmpeg required).
-
-## Submission documents
-
-All submission assets are indexed in [documents/](documents/README.md). The published PDFs and ZIPs remain historical copies; current source edits are tracked separately.
-
-## Submission A
-
-The revised proposal and requirements document is preserved separately in IEEE LaTeX format (4 pages). It retains the original smart-TV scope, role table, 22 requirements/objectives, and 27 references; Submission B contains the later PC-first specification.
-
-- [Read the Submission A PDF](documents/encore_moment_submission_a.pdf)
-- [Browse the Submission A LaTeX source](documents/submission-a/)
-- [Download the Submission A LaTeX package](documents/encore-moment-submission-a-latex.zip)
-
-Build with `cd documents/submission-a` followed by `latexmk -pdf main.tex`. The source README records the original document used for this transcription.
-
-## Submission B
-
-Updated 2026-11-06. The current PDF is 9 pages in IEEE conference format.
-
-- [Read the PDF](documents/encore_moment_submission_b_.pdf)
-- [Browse the LaTeX source](documents/submission-b/)
-- [Download the complete LaTeX package](documents/encore-moment-submission-b-latex.zip)
-
-The Introduction contains Motivation, User and Client Needs, Related Software, and Team Responsibilities and Roles, including the original role-assignment table adapted to the PC client. Sections II–IV preserve the supplied revised B: Requirements, Development Environment, and Specifications. Requirements 1–11 are Must-Have, and 12–13 are Good-to-Have.
-
-## Build the document
-
-With a LaTeX distribution and `latexmk` installed:
-
-```sh
-cd documents/submission-b
-latexmk -pdf main.tex
-```
-
-Alternatively, upload the complete ZIP to Overleaf and select `submission-b/main.tex` as the main document. The package includes the IEEEtran class/style, bibliography, and all three PDF figures/tables.
-
-GitHub publication is separate from the course LMS submission and printed copy.
