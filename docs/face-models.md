@@ -107,6 +107,13 @@ Both can run at the same time, also next to notebook 4. Neither needs another no
 4. Download `results/` and `models/`. The items files in `results/` hold every score; with the other notebook's output attached,
    a later run puts both models into one report (only when both were made from the same data).
 
+If `PREFLIGHT PASSED` does not appear within about 20 minutes, look at the log instead of waiting. The first runs
+(2026-11-30, code `b939921`) stood still for five hours in the preflight's MediaPipe step. A worker that cannot start was
+replaced without end, and its error stayed hidden because a command's output is shown when it ends. The likely error:
+MediaPipe imports matplotlib, which refuses the `MPLBACKEND` that a notebook sets for its children. The faces command now
+sets a backend without a display, and a worker that cannot start or dies ends it with its error. The notebooks did not
+change.
+
 `server/tests/test_face_models.py` tests the data, the test and the small network without OpenCV, MediaPipe, torch or
 the network; `server/tests/test_em11_notebooks.py` runs both notebooks cell by cell with stand-ins. ConvNeXt, YuNet and
 MediaPipe themselves run only on Kaggle, first in the preflight.

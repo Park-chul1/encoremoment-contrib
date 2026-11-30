@@ -20,6 +20,7 @@ Stages (each takes --help):
 from __future__ import annotations
 
 import argparse
+import atexit
 import csv
 import hashlib
 import json
@@ -32,7 +33,7 @@ import time
 import zipfile
 import zlib
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -501,6 +502,9 @@ class Landmarker:
     """MediaPipe Face Landmarker as the server runs it: per face its 52 expression scores (by name) and head pose."""
 
     def __init__(self, model):
+        # MediaPipe imports matplotlib, which refuses to load with the backend a notebook sets for its children
+        # (module://matplotlib_inline..., not installed here). Nothing is drawn.
+        os.environ["MPLBACKEND"] = "Agg"
         import mediapipe as mp
         from mediapipe.tasks.python import BaseOptions, vision
 
@@ -508,6 +512,7 @@ class Landmarker:
         self.net = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(model)), num_faces=MAX_FACES, output_face_blendshapes=True,
             output_facial_transformation_matrixes=True))
+        atexit.register(self.net.close)  # as the server closes it, before Python takes the worker apart
 
     def __call__(self, rgb):
         result = self.net.detect(self.mp.Image(image_format=self.mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
@@ -585,8 +590,9 @@ def faces(args) -> dict:
     most = sum(1 if manifest["items"][j["item"]]["split"] == "train" else MAX_FACES for j in jobs)
     crops = np.lib.format.open_memmap(out / "crops.npy", "w+", np.uint8, (most, CROP, CROP, 3)) if args.detector == "yunet" else None
     of, numbers, names, n = [], [], None, 0
-    with mp.get_context("spawn").Pool(args.workers, _start, (str(args.data), args.detector, str(args.model))) as pool:
-        for r, (got, found, named) in enumerate(pool.imap(_find, jobs, chunksize=32)):
+    # not multiprocessing.Pool: it replaces a worker that cannot start or dies, and waits for its results forever
+    with ProcessPoolExecutor(args.workers, mp.get_context("spawn"), _start, (str(args.data), args.detector, str(args.model))) as pool:
+        for r, (got, found, named) in enumerate(pool.map(_find, jobs, chunksize=32)):
             jobs[r]["found"] = found
             names = names or named
             for face in got:
