@@ -1,7 +1,7 @@
-"""The EM-11 Kaggle notebooks (server/tools/kaggle/*.ipynb) without Kaggle, GPUs or models.
+"""The Kaggle notebooks (server/tools/kaggle/*.ipynb) without Kaggle, GPUs or models.
 
-A full notebook 2, 3 or 4 run takes hours, so a mistake in its own code (a wrong flag, shard or file
-name, or resume that reuses the wrong files) must show here, not on Kaggle. Notebooks 2, 3 and 4 run
+A full notebook 2 to 6 run takes hours, so a mistake in its own code (a wrong flag, shard or file
+name, or resume that reuses the wrong files) must show here, not on Kaggle. Notebooks 2 to 6 run
 cell by cell: each command they give the tools goes through the tool's real argument parser and
 writes a stand-in output; git, pip, GPUs and models are never touched. Kaggle keeps no output of a
 version that ends in an error, so after the preflight a failed stage must not fail the notebook.
@@ -31,11 +31,16 @@ if str(TOOLS) not in sys.path:
 import em11_ast  # noqa: E402
 import em11_compare as core  # noqa: E402
 import em11_finetune as ft  # noqa: E402
+import face_convnext  # noqa: E402
+import face_data  # noqa: E402
+import face_eval  # noqa: E402
+import face_head  # noqa: E402
 
 CREATED = "2026-11-27T10:00:00+00:00"
 
 
-NOTEBOOKS = ["em11-prepare.ipynb", "em11-compare.ipynb", "em11-finetune.ipynb", "em11-ast-finetune.ipynb"]
+NOTEBOOKS = ["em11-prepare.ipynb", "em11-compare.ipynb", "em11-finetune.ipynb", "em11-ast-finetune.ipynb",
+             "em-face-convnext.ipynb", "em-face-mediapipe.ipynb"]
 
 
 def code_cells(name):
@@ -881,3 +886,211 @@ def test_ast_notebook_reuses_only_a_model_trained_the_same_way(tmp_path, monkeyp
     assert ("ast-lora.safetensors" in ns["REUSED"]) is reused
     assert any(r[0] == "train" for r in main) is not reused
     assert any(r[1] == "ast-lora-dev.npz" for r in main if r[0] == "score") is not reused
+
+
+# ---- notebooks 5 and 6: the face models ---------------------------------------------------------------
+
+class FaceStand:
+    """Stand-ins for the commands of the face notebooks: each goes through its tool's real parser, must find the files
+    it reads, and writes what it would write. A command whose output's name is in ``fail`` fails after the preflight."""
+
+    def __init__(self, fail=(), lost=(), digest="d1"):
+        self.ran, self.fail, self.lost, self.digest, self.python = [], set(fail), list(lost), digest, {}
+
+    def sh(self, *cmd, check=True, cwd=None, tail=None):
+        cmd = [str(c) for c in cmd]
+        tool = Path(cmd[1]).stem if len(cmd) > 1 else ""
+        module = {"face_data": face_data, "face_eval": face_eval, "face_head": face_head, "face_convnext": face_convnext}.get(tool)
+        if module is None:
+            self.ran.append((False, " ".join(cmd[:3])))
+            return 0
+        a = module.parser().parse_args(cmd[2:])
+        preflight = "preflight" in " ".join(cmd)
+        if not preflight and a.cmd not in ("model", "check") and a.out.name in self.fail:
+            raise subprocess.CalledProcessError(1, cmd)
+        for name in ("data", "model", "detector", "onnx", "weights", "fer", "celeba"):
+            if isinstance(f := getattr(a, name, None), Path):
+                assert f.exists(), f"{tool} {a.cmd} reads {f}, which nothing wrote"
+        if tool in ("face_head", "face_convnext"):
+            assert (a.data / "manifest.json").exists() and (a.faces / "index.json").exists()
+        getattr(self, f"{tool}_{a.cmd}")(a)
+        self.ran.append((preflight, tool, a.cmd, Path(getattr(a, "out", "")).name, Path(cmd[0]).parts[-3]))
+        return 0
+
+    @staticmethod
+    def out(*cmd, cwd=None):
+        text = " ".join(map(str, cmd))
+        return "f" * 40 if "rev-parse" in text else "2" if "device_count" in text else ""
+
+    def face_data_model(self, a):
+        a.out.write_text(a.name)
+
+    def face_data_check(self, a):
+        pass
+
+    def face_data_prepare(self, a):
+        a.out.mkdir(parents=True)
+        a.tmp.mkdir(exist_ok=True)
+        failed = {} if a.limit else {n: "RuntimeError: gone" for n in self.lost}
+        assert bool(a.limit) == a.keep_downloads
+        (a.out / "manifest.json").write_text(json.dumps({"digest": self.digest, "items": [1], "failed": failed, "counts": {}}))
+
+    def face_data_faces(self, a):
+        assert a.model.read_text() == {"yunet": "yunet", "mediapipe": "landmarker"}[a.detector]
+        a.out.mkdir(parents=True)
+        (a.out / "index.json").write_text(json.dumps({"detector": a.detector, "splits": a.splits}))
+
+    def face_convnext_train(self, a):
+        assert a.weights.read_text() == "convnext" and self.index(a, "yunet") == "train,val,test" and a.device == "cuda:0"
+        self.python["train"] = a.epochs, a.samples
+        a.out.write_text("model")
+
+    def face_head_train(self, a):
+        assert self.index(a, "mediapipe") == "train,val,test"
+        self.python["train"] = a.epochs, a.samples
+        a.out.write_text("head")
+
+    @staticmethod
+    def index(a, detector):
+        index = json.loads((a.faces / "index.json").read_text())
+        assert index["detector"] == detector
+        return index["splits"]
+
+    def items(self, a, name):
+        a.out.write_text(json.dumps({"name": name, "digest": self.digest}))
+
+    def face_convnext_score(self, a):
+        assert self.index(a, "yunet")
+        self.items(a, a.name)
+
+    def face_head_score(self, a):
+        assert self.index(a, "mediapipe")
+        self.items(a, a.name)
+
+    def face_head_today(self, a):
+        assert "val,test" in self.index(a, "mediapipe")
+        self.items(a, face_eval.TODAY)
+
+    def face_convnext_export(self, a):
+        a.out.write_text("onnx")
+
+    def face_convnext_timing(self, a):
+        a.out.write_text("{}")
+
+    def face_eval_analyze(self, a):
+        self.python["analyze"] = [json.loads(f.read_text())["name"] for f in a.items], [f.name for f in a.timing]
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / "report.md").write_text("# report\n")
+
+
+def run_face(name, tmp_path, monkeypatch, attached=(), **options):
+    """Run a face notebook cell by cell with stand-ins; ``attached`` are (items name, digest) in another notebook's output."""
+    places = {p: tmp_path / Path(p).name for p in ("/kaggle/working", "/kaggle/input", "/tmp/encoremoment")}
+    for p in places.values():
+        p.mkdir()
+    for p in ("/tmp/face-data", "/tmp/face-tmp", "/tmp/preflight", "/tmp/yunet.onnx", "/tmp/face_landmarker.task", "/tmp/convnext.safetensors",
+              "/tmp/faces-yunet", "/tmp/faces-mediapipe"):
+        places[p] = tmp_path / Path(p).name
+    datasets = {"deadskull7/fer2013": tmp_path / "input/fer2013", "jessicali9530/celeba-dataset": tmp_path / "input/celeba-dataset"}
+    for folder in datasets.values():
+        folder.mkdir()
+    (datasets["deadskull7/fer2013"] / "fer2013.csv").write_text("x")
+    for n, (model_name, digest) in enumerate(attached):
+        folder = tmp_path / f"input/notebooks/me/other{n}/results"
+        folder.mkdir(parents=True)
+        (folder / f"items-{model_name}.json").write_text(json.dumps({"name": model_name, "digest": digest}))
+        (folder / "items-broken.json").write_text("[1")
+        (folder / "items-list.json").write_text("[1]")
+    stand = FaceStand(**options)
+    monkeypatch.setenv("TF_CPP_MIN_LOG_LEVEL", "")
+    monkeypatch.setitem(sys.modules, "IPython.display", types.SimpleNamespace(Markdown=str, display=lambda *a: None))
+    monkeypatch.setitem(sys.modules, "kagglehub", types.SimpleNamespace(dataset_download=lambda handle: str(datasets[handle])))
+    ns = {"__name__": "__main__"}
+    for i, code in enumerate(code_cells(name)):
+        for a, b in places.items():
+            code = code.replace(a, str(b))
+        exec(compile(code, f"cell {i}", "exec"), ns)
+        if "def stage" in code:
+            ns.update(sh=stand.sh, out=stand.out, venv=lambda name, requirements: Path(f"/venv-{name}/bin/python"))
+            assert (KAGGLE / "requirements-face-convnext.txt").exists()
+    return ns, stand, places["/kaggle/working"]
+
+
+def run_json(work):
+    return json.loads((work / "results/run.json").read_text())
+
+
+CONVNEXT = [("face_data", "prepare", "face-data", "venv-convnext"), ("face_data", "faces", "faces-yunet", "venv-convnext"),
+            ("face_data", "faces", "faces-mediapipe", "venv-mediapipe"), ("face_convnext", "train", "convnext.safetensors", "venv-convnext"),
+            ("face_convnext", "score", "items-convnext.json", "venv-convnext"), ("face_convnext", "export", "convnext.onnx", "venv-convnext"),
+            ("face_convnext", "timing", "timing.json", "venv-convnext"), ("face_head", "today", "items-today.json", "venv-mediapipe"),
+            ("face_eval", "analyze", "results", "venv-convnext")]
+HEAD_RUN = [("face_data", "prepare", "face-data"), ("face_data", "faces", "faces-mediapipe"), ("face_head", "train", "mediapipe-head.json"),
+            ("face_head", "score", "items-mediapipe-head.json"), ("face_head", "today", "items-today.json"), ("face_eval", "analyze", "results")]
+
+
+def test_convnext_notebook_preflights_then_runs_every_stage(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_face("em-face-convnext.ipynb", tmp_path, monkeypatch)
+    log = capsys.readouterr().out
+    assert "PREFLIGHT PASSED" in log and "RUN COMPLETE" in log
+    tools = [r for r in stand.ran if len(r) > 2]
+    assert [r[1:] for r in tools if not r[0]][-9:] == CONVNEXT
+    assert [r[1:3] for r in tools if r[0]] == [r[:2] for r in CONVNEXT]  # every stage, small
+    assert stand.python["train"] == (8, 60000) and stand.python["analyze"] == (["convnext", "today"], ["timing.json"])
+    run = run_json(work)
+    assert run["complete"] is True and run["digest"] == "d1" and run["failed"] == {}
+    assert sorted(f.name for f in (work / "models").iterdir()) == ["convnext.onnx", "convnext.safetensors"]
+    assert ns["DATASETS"] == face_data.KAGGLE
+
+
+def test_mediapipe_notebook_preflights_then_runs_every_stage(tmp_path, monkeypatch, capsys):
+    ns, stand, work = run_face("em-face-mediapipe.ipynb", tmp_path, monkeypatch)
+    log = capsys.readouterr().out
+    assert "PREFLIGHT PASSED" in log and "RUN COMPLETE" in log and "nvidia" not in log
+    tools = [r for r in stand.ran if len(r) > 2]
+    assert [r[1:4] for r in tools if not r[0]][-6:] == HEAD_RUN and [r[1:3] for r in tools if r[0]] == [r[:2] for r in HEAD_RUN]
+    assert {r[4] for r in tools} == {"venv-mediapipe"}  # no GPU library
+    assert stand.python["train"] == (60, 60000) and stand.python["analyze"] == (["mediapipe-head", "today"], [])
+    assert [f.name for f in (work / "models").iterdir()] == ["mediapipe-head.json"] and ns["DATASETS"] == face_data.KAGGLE
+
+
+@pytest.mark.parametrize("name,fail,failed", [
+    ("em-face-convnext.ipynb", "face-data", {"data", "faces yunet", "faces mediapipe", "train", "score", "export", "timing", "today", "analyze"}),
+    ("em-face-convnext.ipynb", "faces-yunet", {"faces yunet", "train", "score", "export", "timing", "analyze"}),
+    ("em-face-convnext.ipynb", "faces-mediapipe", {"faces mediapipe", "today"}),
+    ("em-face-convnext.ipynb", "convnext.safetensors", {"train", "score", "export", "timing", "analyze"}),
+    ("em-face-convnext.ipynb", "convnext.onnx", {"export", "timing"}),
+    ("em-face-convnext.ipynb", "results", {"analyze"}),
+    ("em-face-mediapipe.ipynb", "face-data", {"data", "faces mediapipe", "train", "score", "today", "analyze"}),
+    ("em-face-mediapipe.ipynb", "faces-mediapipe", {"faces mediapipe", "train", "score", "today", "analyze"}),
+    ("em-face-mediapipe.ipynb", "mediapipe-head.json", {"train", "score", "analyze"}),
+    ("em-face-mediapipe.ipynb", "items-today.json", {"today"})])
+def test_a_face_stage_that_fails_after_the_preflight_is_recorded_and_the_notebook_finishes(tmp_path, monkeypatch, capsys, name, fail, failed):
+    _, stand, work = run_face(name, tmp_path, monkeypatch, fail={fail})
+    run = run_json(work)
+    assert set(run["failed"]) == failed and run["complete"] is False
+    assert "RUN INCOMPLETE" in capsys.readouterr().out
+
+
+def test_a_lost_archive_is_named_in_the_run_summary(tmp_path, monkeypatch):
+    _, _, work = run_face("em-face-mediapipe.ipynb", tmp_path, monkeypatch, lost=["grid/s3.zip"])
+    assert run_json(work)["failed"] == {"data grid/s3.zip": "RuntimeError: gone"}
+
+
+def test_the_other_face_notebooks_scores_join_only_on_the_same_data(tmp_path, monkeypatch):
+    _, stand, _ = run_face("em-face-convnext.ipynb", tmp_path, monkeypatch, attached=[("mediapipe-head", "d1"), ("today", "d1"), ("old", "d0")])
+    assert stand.python["analyze"][0] == ["convnext", "today", "mediapipe-head"]
+
+
+@pytest.mark.parametrize("name", ["em-face-convnext.ipynb", "em-face-mediapipe.ipynb"])
+def test_a_face_preflight_that_fails_stops_the_notebook(tmp_path, monkeypatch, name):
+    real = FaceStand.face_data_prepare
+
+    def prepare(self, a):
+        if a.limit:
+            raise subprocess.CalledProcessError(1, ["prepare"])
+        real(self, a)
+
+    monkeypatch.setattr(FaceStand, "face_data_prepare", prepare)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_face(name, tmp_path, monkeypatch)

@@ -1,0 +1,12 @@
+# Face models, notebook 5: YuNet and ConvNeXt (docs/face-models.md). Python 3.12 on a Kaggle T4 (the PyPI torch
+# 2.5.1 wheel is built for CUDA 12.4).
+-r ../../requirements.txt
+torch==2.5.1
+torchvision==0.20.1
+timm==1.0.12
+safetensors==0.4.5
+huggingface-hub==0.26.2
+onnx==1.17.0
+onnxruntime==1.20.1
+opencv-contrib-python-headless==4.11.0.86
+numpy==1.26.4
