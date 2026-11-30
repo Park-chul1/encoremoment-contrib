@@ -666,7 +666,9 @@ The input is what the server would give it: the 0.975 s window every 0.48 s, pad
   clips. Some will be mislabelled.
 - **VocalSound**: up to 300 each of coughs, sneezes, sniffs and throat clearing as "not a reaction", and up to
   300 sighs, which count as "no reaction" except for gasp, where they are ignored. No laughs: FSD50K has many
-  already, and VocalSound's are posed.
+  already, and VocalSound's are posed. Dropbox switches the authors' link off at times (it was off on 2026-11-30);
+  then a copy of the authors' 44.1 kHz archive on Hugging Face is used (`YuxinXie/VocalSound`, uploaded by someone else, as
+  large as the authors state, pinned by revision and SHA-256). `results/training.json` says which one it was.
 - **Zeroth-Korean**: up to 600 utterances of Korean speech, played behind clips. They are not training clips.
 - Eval clips are never trained on.
 
@@ -708,7 +710,8 @@ p < .05), not significantly fewer screams or gasps, and no more false events of 
 3. Add Input → Your Work → notebook 1's **full** output and **notebook 3's final output** (both required).
    Notebook 2's output is optional; without it AST as published is scored again (about 25 minutes).
 4. Save Version → *Save & Run All (Commit)*. It is expected to take 2 to 3 hours. The preflight runs every stage on
-   a few clips first. After `PREFLIGHT PASSED` the notebook always finishes. A source that fails (a moved
+   a few clips first (its comparison leaves out the clips over playback: with few clips they get other playback than
+   in notebook 3's files). After `PREFLIGHT PASSED` the notebook always finishes. A source that fails (a moved
    link, say) is recorded in `results/run.json` and training goes on without it.
 5. Download `results/` and `models/`.
 

@@ -328,8 +328,9 @@ def _replay(task):
     return rows
 
 
-def replay(configs: dict, clips: core.Clips, selection: dict, workers: int) -> list[dict]:
-    streams = core.streams(selection, ["curated", "mixed", "everyday"])
+def replay(configs: dict, clips: core.Clips, selection: dict, workers: int, clean_only: bool = False) -> list[dict]:
+    """Every stream through ServerSession; ``clean_only``: not the clips over playback."""
+    streams = core.streams(selection, ["curated", "everyday"] if clean_only else ["curated", "mixed", "everyday"])
     _JOBS.clear()
     _JOBS.update(configs)
     _JOBS["_clips"], _JOBS["_streams"] = clips, streams
@@ -441,6 +442,7 @@ def report(result: dict) -> str:
         f"Created {result['created']}. Data: {m['clips']} prepared clips ({m['eval_hours']} h of eval audio), "
         f"copy used: {m['copy_used']}, sources {m['sources']}. Code: {result.get('commit') or 'see notebook log'}.",
         "Levels are chosen on dev clips; every number below is on eval clips.\n",
+        *(["**Clips over playback were left out of this run (`--clean-only`).**\n"] if m.get("clean_only") else []),
         *(["`yamnet-head` and `yamnet-full` are YAMNet fine-tuned on dev clips (em11_finetune.py). Each dev clip is "
            "scored by a fold model that never trained on it or on its uploader, so their levels are chosen like the others'; "
            "eval clips are scored by the final model, trained on every dev clip. They are charged YAMNet's time per window.\n"]
@@ -672,7 +674,8 @@ def analyze(args) -> dict:
         if name in budgets:
             configs[f"{name}@v3budget"] = {"table": table, "levels": dev_levels | {r: b["level"] for r, b in budgets[name].items()},
                                            "latency_ms": latency.get(name, 0.0), "model_name": model_name}
-    rows = replay(configs, clips, selection, args.workers)
+    clean_only = getattr(args, "clean_only", False)
+    rows = replay(configs, clips, selection, args.workers, clean_only)
     server = summarize(rows, labels)
     def paired(against: str) -> dict:
         """McNemar of every other configuration against one, per reaction, on the same clean clips."""
@@ -707,7 +710,7 @@ def analyze(args) -> dict:
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "commit": getattr(args, "commit", None),
         "data": {"created": manifest["created"], "clips": len(files), "copy_used": manifest["checks"]["copy_used"],
-                 "sources": manifest["sources"], "limit": args.limit or manifest.get("limit"),
+                 "sources": manifest["sources"], "limit": args.limit or manifest.get("limit"), "clean_only": clean_only,
                  "eval_hours": round(sum(v["samples"] for k, v in files.items() if k.startswith("eval/")) / em11.RATE / 3600, 1)},
         "banks": {n: m for n, m in metas.items()},
         "latency_ms": {c: job["latency_ms"] for c, job in configs.items()},

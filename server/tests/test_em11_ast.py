@@ -2,8 +2,10 @@
 train, what a training sound is, and the loss weights. The LoRA training itself runs only on Kaggle, where
 notebook 4's preflight trains a little and checks the saved adapters against the model."""
 import argparse
+import hashlib
 import io
 import json
+import re
 import shutil
 import sys
 import urllib.error
@@ -275,6 +277,39 @@ def test_a_preflights_downloads_are_kept_for_the_full_run_and_a_web_page_is_not_
     pages[tool.VOCALSOUND_URL] = b"<html>sign in</html>"
     m = run_added(tmp_path, "--sources", "vocalsound", "--keep-downloads")
     assert "not a zip" in m["failed"]["vocalsound"] and not (tmp_path / "tmp/vocalsound_16k.zip").exists()  # asked again next time
+    assert asked[1:] == [tool.VOCALSOUND_URL, tool.VOCALSOUND_COPY["url"]]  # the copy was tried (and is no page here)
+
+
+def test_vocalsound_comes_from_the_pinned_copy_while_dropbox_has_switched_the_link_off(tmp_path, offline, monkeypatch):
+    pages, asked = offline
+    archive = vocalsound_zip(train=[f"f{s:04d}_0_cough" for s in range(2)])
+    pages[tool.VOCALSOUND_URL] = b"<!DOCTYPE html><title>Dropbox - Link Temporarily Disabled</title>"
+    pages[tool.VOCALSOUND_COPY["url"]] = archive
+    monkeypatch.setitem(tool.VOCALSOUND_COPY, "sha256", hashlib.sha256(archive).hexdigest())
+    first = run_added(tmp_path, "--sources", "vocalsound", "--limit", "2", "--keep-downloads")
+    assert first["failed"] == {} and "copy of the authors' 44.1 kHz archive" in first["sources"]["vocalsound"]["archive"]
+    assert first["sources"]["vocalsound"]["zip_sha256"] == tool.VOCALSOUND_COPY["sha256"]
+    assert sorted(first["files"]) == ["vocalsound/f0000_0_cough", "vocalsound/f0001_0_cough"]
+    pages[tool.VOCALSOUND_URL] = vocalsound_zip()  # the link is back: the full run still uses the preflight's archive
+    shutil.rmtree(tmp_path / "added")
+    second = run_added(tmp_path, "--sources", "vocalsound")
+    assert second["files"].keys() == first["files"].keys() and asked == [tool.VOCALSOUND_URL, tool.VOCALSOUND_COPY["url"]]
+    assert not list((tmp_path / "tmp").glob("*.zip"))
+
+
+def test_a_changed_copy_of_vocalsound_is_refused(tmp_path, offline):
+    pages, _ = offline
+    pages[tool.VOCALSOUND_COPY["url"]] = vocalsound_zip()  # not what is pinned, and Dropbox has no page at all
+    m = run_added(tmp_path, "--sources", "vocalsound", "--keep-downloads")
+    assert "SHA-256" in m["failed"]["vocalsound"] and not list((tmp_path / "tmp").glob("*.zip"))
+    assert tool.VOCALSOUND_COPY["url"].count("/resolve/") == 1 and re.search(r"/resolve/[0-9a-f]{40}/", tool.VOCALSOUND_COPY["url"])
+
+
+def test_vocalsound_names_the_authors_archive_when_it_is_used(tmp_path, offline):
+    pages, asked = offline
+    pages[tool.VOCALSOUND_URL] = vocalsound_zip()
+    m = run_added(tmp_path, "--sources", "vocalsound")
+    assert m["sources"]["vocalsound"]["archive"] == "the authors' 16 kHz archive" and asked == [tool.VOCALSOUND_URL]
 
 
 def test_korean_speech_comes_from_many_speakers(tmp_path, offline, monkeypatch):

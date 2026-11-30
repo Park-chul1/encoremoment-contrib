@@ -679,6 +679,38 @@ def test_a_preflight_run_goes_through_every_stage_on_a_few_clips(tmp_path, monke
     assert report["server"]["yamnet@dev"]["found"]["laughter"]["n"] == 1
 
 
+def test_a_preflight_compares_with_the_banks_of_a_full_run_on_clean_clips(tmp_path, monkeypatch):
+    # Notebook 4: yamnet and yamnet-head were scored on every clip, the new model on the preflight's. The playback paired
+    # with a clip depends on the selection, so the full banks lack the preflight's clips over playback.
+    monkeypatch.setitem(SCRIPT, "ast-lora", {"laughter": {"laughter": .7}, "scream": {"scream": .6}})
+    monkeypatch.setitem(SCRIPT, "yamnet-head", SCRIPT["yamnet"])
+    folder, banks, sel = make_data(tmp_path / "data"), tmp_path / "banks", tmp_path / "preflight.json"
+    assert core.main(["preflight", "--data", str(folder), "--out", str(sel)]) == 0
+    picked = json.loads(sel.read_text())
+    for variant in ("yamnet", "yamnet-head"):
+        scripted_bank(banks / f"{variant}.npz", folder, variant)
+    for variant in ("ast-cut1s", "ast-lora"):
+        scripted_bank(banks / f"{variant}.npz", folder, variant, picked)
+    argv = ["analyze", "--data", str(folder), "--selection", str(sel), "--out", str(tmp_path / "out"), "--workers", "2"]
+    argv += [a for v in ("yamnet", "yamnet-head", "ast-cut1s", "ast-lora") for a in ("--bank", f"{v}={banks / v}.npz")]
+    with pytest.raises(KeyError):
+        core.main(argv)
+    assert core.main([*argv, "--clean-only"]) == 0
+    report = json.loads((tmp_path / "out/report.json").read_text())
+    assert report["data"]["clean_only"] is True and report["server"]["ast-lora@v3budget"]["found"]["laughter"]["n"] == 1
+    assert report["server"]["yamnet@v3"]["found_mixed"] == {}
+    text = (tmp_path / "out/report.md").read_text()
+    assert "left out of this run" in text and "| ast-lora | laughter |" in text
+
+    full = argv[:3] + argv[5:]  # the full run: the same banks' pairs, with playback
+    for variant in ("ast-cut1s", "ast-lora"):
+        scripted_bank(banks / f"{variant}.npz", folder, variant)
+    assert core.main(full) == 0
+    report = json.loads((tmp_path / "out/report.json").read_text())
+    assert report["data"]["clean_only"] is False and report["server"]["yamnet@v3"]["found_mixed"]["laughter"]
+    assert "left out of this run" not in (tmp_path / "out/report.md").read_text()
+
+
 def test_the_lookup_model_charges_its_time_and_misses_loudly():
     pcm = noise(.975, seed=3).tobytes()
     model = analysis.LookupModel({core.window_key(pcm): np.arange(6, dtype=np.float32) / 10}, 3.0, "x")
