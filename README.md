@@ -41,9 +41,9 @@ For a demonstration, the Chrome prototype substitutes shared-tab audio and frame
 
 ---
 
-## 🔗 Links
+## 📑 Documentation
 
-https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097
+[Encore Moment_blog](https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097)
 
 To build a submission PDF, install a LaTeX distribution with `latexmk`, then run `cd documents/submission-b && latexmk -pdf main.tex` (or `submission-a`). Alternatively, upload the complete ZIP to Overleaf and select `submission-b/main.tex` as the main document. GitHub publication is separate from the course LMS submission and printed copy.
 
