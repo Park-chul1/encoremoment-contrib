@@ -170,9 +170,14 @@ def _best(rows: list[dict]) -> dict | None:
     return max(rows, key=lambda x: (x["found"], -x["false_opens"], x["level"])) if rows else None
 
 
+def dev_groups(selection: dict, dev: dict[str, np.ndarray]) -> dict:
+    """The dev groups, cut to the clips a model scored (all of them, unless it was trained with one held-out fold)."""
+    return {g: [f for f in ids if f"dev/{f}" in dev] for g, ids in selection["dev"]["groups"].items()}
+
+
 def choose_levels(dev: dict[str, np.ndarray], selection: dict, labels: dict) -> dict:
     """Per reaction: the dev-chosen level and the scan behind it (module docstring, question 2)."""
-    groups = selection["dev"]["groups"]
+    groups = dev_groups(selection, dev)
     out = {}
     for r in core.REACTIONS:
         counts = [open_counts(dev, "dev", groups, labels, r, level) for level in LEVELS]
@@ -188,7 +193,7 @@ def budget_levels(dev: dict[str, np.ndarray], base_dev: dict[str, np.ndarray], s
     YAMNet's (``base_dev``) at detector-v3's level. That budget is larger than the 10 % rule of
     choose_levels for scream and gasp and smaller for laughter, so at its dev levels a model is not
     compared with the server on equal terms."""
-    groups = selection["dev"]["groups"]
+    groups = dev_groups(selection, dev)  # the budget is YAMNet's on the same clips
     out = {}
     for r, level in DetectorConfig().trigger.items():
         b = open_counts(base_dev, "dev", groups, labels, r, level)
@@ -439,7 +444,10 @@ def report(result: dict) -> str:
         *(["`yamnet-head` and `yamnet-full` are YAMNet fine-tuned on dev clips (em11_finetune.py). Each dev clip is "
            "scored by a fold model that never trained on it or on its uploader, so their levels are chosen like the others'; "
            "eval clips are scored by the final model, trained on every dev clip. They are charged YAMNet's time per window.\n"]
-          if set(names) & set(core.TUNED) else []),
+          if set(names) & {"yamnet-head", "yamnet-full"} else []),
+        *(["`ast-lora` is AST with LoRA adapters and a new output layer trained on dev clips (em11_ast.py). One model was trained: "
+           "its levels come from the dev clips of the one fold it did not train on, so they are noisier than the others', and the same "
+           "model scores the eval clips. It is charged `ast-cut1s`'s time per window.\n"] if "ast-lora" in names else []),
         *versus_today(result),
         "## 1. Ranking without thresholds (eval, clean clips)\n",
         "Average precision (AP) per reaction. *Curated*: the reaction and living-room clips; *+ everyday*: "
@@ -580,7 +588,7 @@ def report(result: dict) -> str:
 def charged_latency(timing: list[dict]) -> dict[str, float]:
     """Time per window added to each model's delay: YAMNet as the server runs it (CPU, 2 threads
     when measured), AST on a GPU when measured (on the server's CPU it would be far slower).
-    A fine-tuned YAMNet (core.TUNED) is the same network on the server, so it is charged YAMNet's."""
+    A fine-tuned model (core.TUNED) runs the same network as the one in core.CHARGED_AS, so it is charged that one's."""
     out = {}
     for variant in {t["variant"] for t in timing}:
         runs = [t for t in timing if t["variant"] == variant]
@@ -589,8 +597,7 @@ def charged_latency(timing: list[dict]) -> dict[str, float]:
         else:
             prefer = lambda t: (t["device"] != "cpu", t["precision"] == "fp32")  # noqa: E731
         out[variant] = max(runs, key=prefer)["median_ms"]
-    if "yamnet" in out:
-        out.update({name: out["yamnet"] for name in core.TUNED})
+    out.update({name: out[base] for name, base in core.CHARGED_AS.items() if base in out})
     return out
 
 
@@ -630,7 +637,10 @@ def analyze(args) -> dict:
     keys = clip_window_keys(clips, selection, ["curated", "dev", "everyday"]) if set(tables) - {"ast-clip"} else {}
     dev_scores = {}
     for name, table in tables.items():
-        clip_scores[name] = table if name == "ast-clip" else clip_max(keys, table)
+        mine = keys
+        if name in core.PARTIAL_DEV:  # its held-out fold only; every eval window must still be there
+            mine = {c: ws for c, ws in keys.items() if c.startswith("eval/") or all(w in table for w in ws)}
+        clip_scores[name] = table if name == "ast-clip" else clip_max(mine, table)
         dev = dev_scores[name] = {k: v for k, v in clip_scores[name].items() if k.startswith("dev/")}
         levels[name] = choose_levels(dev, selection, labels)
         print(f"{name}: levels " + ", ".join(f"{r} {levels[name][r]['level']:g}" for r in core.REACTIONS), file=sys.stderr)
