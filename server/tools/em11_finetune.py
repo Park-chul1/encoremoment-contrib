@@ -494,12 +494,30 @@ def extra(args) -> dict:
     return result
 
 
+def metadata_zip(dest: Path) -> Path:
+    import em11_compare_data as dl
+
+    return dl.download(METADATA["url"], dest, max_bytes=20_000_000, md5=METADATA["md5"])
+
+
+def fsd50k(args) -> dict:
+    """FSD50K's label and metadata files from Zenodo, fetched once for every stage that reads them (their --labels
+    OUT/FSD50K.ground_truth and --zip OUT/FSD50K.metadata.zip)."""
+    import em11_compare_data as dl
+
+    out = Path(args.out)
+    labels, zpath = dl.ground_truth(out), metadata_zip(out / "FSD50K.metadata.zip")
+    if labels != out / "FSD50K.ground_truth":
+        raise SystemExit(f"FSD50K's labels are in {labels}, expected {out / 'FSD50K.ground_truth'}")
+    result = {"labels": str(labels), "zip": str(zpath)}
+    print(json.dumps(result))
+    return result
+
+
 def uploaders(args) -> dict:
     """Which dev clips share an uploader, from FSD50K's metadata: a number per uploader. The names
     are not kept, and a clip without one counts as its own uploader."""
-    import em11_compare_data as dl
-
-    zpath = args.zip or dl.download(METADATA["url"], Path(args.out).with_suffix(".zip"), max_bytes=20_000_000)
+    zpath = args.zip or metadata_zip(Path(args.out).with_suffix(".zip"))
     md5 = hashlib.md5(zpath.read_bytes()).hexdigest()
     if md5 != METADATA["md5"]:
         raise SystemExit(f"{zpath.name}: md5 {md5}, expected {METADATA['md5']}")
@@ -763,6 +781,8 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--folds", type=int, default=FOLDS)
     f.add_argument("--uploaders", type=Path, required=True, help="the file `uploaders` wrote")
     f.add_argument("--selection", type=Path, help="a selection file (preflight)")
+    z = sub.add_parser("fsd50k", help="fetch FSD50K's label and metadata files once, for --labels and --zip")
+    z.add_argument("--out", type=Path, required=True)
     u = sub.add_parser("uploaders", help="which dev clips share an uploader (from FSD50K's metadata)")
     u.add_argument("--out", type=Path, required=True)
     u.add_argument("--zip", type=Path, help="FSD50K.metadata.zip (default: download from Zenodo)")
@@ -796,8 +816,8 @@ def parser() -> argparse.ArgumentParser:
     return ap
 
 
-COMMANDS = {"code": lambda a: fetch_code(a.out), "check": check, "extra": extra, "uploaders": uploaders, "folds": folds,
-            "train": train, "export": export}
+COMMANDS = {"code": lambda a: fetch_code(a.out), "check": check, "extra": extra, "fsd50k": fsd50k, "uploaders": uploaders,
+            "folds": folds, "train": train, "export": export}
 
 
 def main(argv=None) -> int:

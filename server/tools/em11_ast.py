@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -209,16 +210,16 @@ def _get(url: str, headers: dict | None = None, timeout: int = 60) -> bytes:
         return resp.read()
 
 
-def _fetch(url: str, dest: Path, max_bytes: int) -> Path:
+def _fetch(url: str, dest: Path, max_bytes: int, sha256: str | None = None) -> Path:
     """A large file, kept from an earlier ``added`` run in the same --tmp (with --keep-downloads) or downloaded."""
     import em11_compare_data as dl
 
-    return dest if dest.exists() else dl.download(url, dest, max_bytes=max_bytes)
+    return dest if dest.exists() else dl.download(url, dest, max_bytes=max_bytes, sha256=sha256)
 
 
 def freesound_search(key: str, get=_get, pause: float = 1.0) -> list[dict]:
     """Every Freesound sound of up to 10 s that matches "gasp", with its licence, uploader and preview links.
-    At most 60 requests a minute; 429 (too many) waits and asks again."""
+    At most 60 requests a minute; a page that fails (too many requests, a server error, a lost connection) is asked again."""
     fields = "id,name,tags,username,license,duration,previews,url"
     params = {"query": "gasp", "filter": f"duration:[0.3 TO {FREESOUND_MAX:g}]", "fields": fields, "page_size": 150}
     url, out = f"{FREESOUND_API}?{urllib.parse.urlencode(params)}", []
@@ -230,9 +231,13 @@ def freesound_search(key: str, get=_get, pause: float = 1.0) -> list[dict]:
             except urllib.error.HTTPError as e:
                 if e.code == 401:
                     raise RuntimeError("Freesound refused the key (FREESOUND_KEY)") from e
-                if e.code != 429 or attempt == 4:
+                if (e.code != 429 and e.code < 500) or attempt == 4:
                     raise
                 time.sleep(30)
+            except (OSError, http.client.HTTPException, ValueError):  # no connection, or half a page
+                if attempt == 4:
+                    raise
+                time.sleep(10)
         out += page["results"]
         url = (page.get("next") or "").replace("http://", "https://", 1) or None  # the key must not go over plain HTTP
         if url and not url.startswith(FREESOUND_API):
@@ -248,7 +253,7 @@ def fsd_reference(args, tmp: Path) -> tuple[set[str], set[str], dict[str, int]]:
 
     labels = args.labels.expanduser() if args.labels else dl.ground_truth(tmp / "labels")
     ids = set(em11.read_labels(labels / "dev.csv")) | set(em11.read_labels(labels / "eval.csv"))
-    zpath = args.zip or _fetch(ft.METADATA["url"], tmp / "FSD50K.metadata.zip", 20_000_000)
+    zpath = args.zip or ft.metadata_zip(tmp / "FSD50K.metadata.zip")
     if hashlib.md5(zpath.read_bytes()).hexdigest() != ft.METADATA["md5"]:
         raise RuntimeError(f"{zpath.name}: wrong MD5")
     with zipfile.ZipFile(zpath) as z:
@@ -302,7 +307,7 @@ def vocalsound_archive(tmp: Path) -> tuple[Path, str, str]:
             why = f"the authors' link: {type(exc).__name__}: {exc}"
             print(f"vocalsound: {why}; trying the copy", flush=True)
     try:
-        _fetch(VOCALSOUND_COPY["url"], copy, VOCALSOUND_COPY["bytes"] + 1000)
+        _fetch(VOCALSOUND_COPY["url"], copy, VOCALSOUND_COPY["bytes"] + 1000, VOCALSOUND_COPY["sha256"])
     except Exception as exc:
         raise RuntimeError(f"VocalSound: {why}; the copy: {type(exc).__name__}: {exc}") from exc
     digest = core.sha256_file(copy)
@@ -395,6 +400,8 @@ def added(args) -> dict:
                 files, stats = fetch_vocalsound(args, tmp, out)
             else:
                 files, stats = fetch_zeroth(args, tmp, out)
+            if not files:
+                raise RuntimeError(f"no clip could be used: {json.dumps(stats)[:500]}")
             result["files"] |= files
             result["sources"][source] = stats
         except Exception as exc:  # noqa: BLE001 - recorded; the others still count

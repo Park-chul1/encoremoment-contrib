@@ -194,7 +194,7 @@ def run_notebook(tmp_path, monkeypatch, fail=(), earlier=True):
         exec(compile(code, f"cell {i}", "exec"), ns)
         if "def parallel" in code:
             ns.update(sh=stand.sh, out=stand.out, venv=lambda name, requirements: f"/venv-{name}/bin/python",
-                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2),
+                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2, CalledProcessError=subprocess.CalledProcessError),
                       time=types.SimpleNamespace(time=time.time, sleep=lambda s: None))
     return ns, stand, places["/kaggle/working"]
 
@@ -306,7 +306,13 @@ class FinetuneStand(Stand):
         self.ran.append(("extra", a.limit))
         return {"files": {"dev/1": {}}}
 
+    def _fsd50k(self, a):
+        (a.out / "FSD50K.ground_truth").mkdir(parents=True)
+        (a.out / "FSD50K.metadata.zip").write_text("")
+        self.ran.append(("fsd50k",))
+
     def _uploaders(self, a):
+        assert a.zip is None or a.zip.exists(), "uploaders --zip points at no fetched file"
         a.out.write_text('{"uploader": {}}')
         self.ran.append(("uploaders",))
 
@@ -425,7 +431,7 @@ def run_finetune(tmp_path, monkeypatch, fail=(), earlier=None):
         exec(compile(code, f"cell {i}", "exec"), ns)
         if "def on_gpus" in code:
             ns.update(sh=stand.sh, out=stand.out, venv=lambda name, requirements: f"/venv-{name}/bin/python",
-                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2),
+                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2, CalledProcessError=subprocess.CalledProcessError),
                       time=types.SimpleNamespace(time=time.time, sleep=lambda s: None))
     return ns, stand, places["/kaggle/working"]
 
@@ -609,6 +615,7 @@ class AstStand(FinetuneStand):
         if not os.environ.get(a.key_env):
             failed["freesound"] = "RuntimeError: no Freesound key (FREESOUND_KEY is not set)"
         assert all((a.tmp / f).exists() for f in self.kept()), "the preflight's downloads were not kept"
+        assert a.labels.is_dir() and a.zip.exists(), "every stage reads the FSD50K files fetched at the start"
         if a.keep_downloads:
             a.tmp.mkdir(parents=True, exist_ok=True)
             (a.tmp / "vocalsound_16k.zip").write_text("")
@@ -621,7 +628,12 @@ class AstStand(FinetuneStand):
     def kept(self):
         return ["vocalsound_16k.zip"] if any(r[0] == "added" for r in self.ran) else []
 
+    def _extra(self, a):
+        assert a.labels.is_dir(), "every stage reads the FSD50K files fetched at the start"
+        return super()._extra(a)
+
     def _ast_train(self, a):
+        assert a.batch is None, "the preflight must train with the batch size of the long run"
         assert a.device.startswith("cuda:") and int(a.device.split(":")[1]) < 2, a.device
         assert a.uploaders.exists()
         extra = bool(a.extra and json.loads((a.extra / "manifest.json").read_text()))
@@ -694,6 +706,7 @@ def run_ast(tmp_path, monkeypatch, fail=(), sources=(), key="secret-key", finetu
     for p in places.values():
         p.mkdir()
     places["/tmp/em11-uploaders.json"] = tmp_path / "em11-uploaders.json"
+    places["/tmp/em11-fsd50k"] = tmp_path / "em11-fsd50k"
     manifest = {"limit": None, "files": {"x": 1}, "created": CREATED, "checks": {"copy_used": True}, "selection": {}}
     prepared = tmp_path / "input/notebooks/me/prepare"
     prepared.mkdir(parents=True)
@@ -721,7 +734,7 @@ def run_ast(tmp_path, monkeypatch, fail=(), sources=(), key="secret-key", finetu
         exec(compile(code, f"cell {i}", "exec"), ns)
         if "def on_gpus" in code:
             ns.update(sh=stand.sh, out=stand.out, venv=lambda name, requirements: f"/venv-{name}/bin/python",
-                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2),
+                      subprocess=types.SimpleNamespace(Popen=stand.popen, STDOUT=-2, CalledProcessError=subprocess.CalledProcessError),
                       time=types.SimpleNamespace(time=time.time, sleep=lambda s: None))
     return ns, stand, places["/kaggle/working"]
 
@@ -736,7 +749,8 @@ def test_ast_notebook_preflights_then_trains_scores_and_compares(tmp_path, monke
     assert "secret-key" not in log and ns["KEY"]
     assert log.index("PREFLIGHT PASSED") < log.index("started train\n")
     preflight, main = split_run(stand)
-    assert ("extra", 4) in preflight and ("added", 2, "em11-added-tmp", True) in preflight and ("folds", 2, True) in preflight
+    assert ("extra", 16) in preflight and ("added", 2, "em11-added-tmp", True) in preflight and ("folds", 2, True) in preflight
+    assert [r[0] for r in stand.ran[:3]] == ["fsd50k", "uploaders", "folds"] and stand.ran.count(("fsd50k",)) == 1
     assert [r for r in preflight if r[0] == "train"] == [("train", "ast-lora", 0, 2, 1, True, True)]
     assert {r[1]: r[2:] for r in preflight if r[0] == "score"} == {
         "cut1s-0.npz": ("ast-cut1s", "curated,mixed,dev,everyday", "0/1", "selection.json"),
