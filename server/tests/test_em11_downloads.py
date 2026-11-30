@@ -222,8 +222,8 @@ class LoudnessScorer:
     kind, meta, labels = "window", {"model": "fake", "device": "cuda:0"}, sorted({n for names in core.CLASSES.values() for n in names})
     torch = types.SimpleNamespace(cuda=types.SimpleNamespace(synchronize=lambda: None))
 
-    def __init__(self, adapter=None):
-        self.meta = {**self.meta, **({"adapter_sha256": core.sha256_file(adapter)} if adapter else {})}
+    def __init__(self, adapter=None, model="fake"):
+        self.meta = {**self.meta, "model": model, **({"adapter_sha256": core.sha256_file(adapter)} if adapter else {})}
 
     def __call__(self, batch):
         return np.stack([np.full(len(self.labels), min(1.0, float(np.abs(np.frombuffer(p, "<i2")).mean()) / 8_000), np.float32) for p in batch])
@@ -249,7 +249,7 @@ def fake_train(a):
             w = tool.windows(tool.example(x, np.random.default_rng([11, epoch, i]), backgrounds, korean, tool.HYPER["mix"]))
             assert w.shape[1] == tool.WINDOW and 1 <= len(w) <= 11 and np.isfinite(w).all()
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    a.out.write_bytes(b"adapters " + str(a.selection).encode())
+    a.out.write_bytes(f"adapters {a.selection} {a.fold}".encode())
     a.out.with_suffix(".json").write_text(json.dumps({
         "fold": a.fold, "data_created": manifest["created"], "folds_sha256": hashlib.sha256(ft.folds_text(assigned).encode()).hexdigest(),
         "selection": str(a.selection) if a.selection else None, "weights_sha256": core.sha256_file(a.out), "extra": extra, "added": added,
@@ -315,7 +315,8 @@ def test_notebook_4_with_its_real_tools_and_a_server_that_cuts_every_source_off_
             *(f"/preview/{i}.mp3" for i in (2, 5))]
     site.first = {path: [("cut", len(site.pages[path]) * 9 // 10)] for path in once}
 
-    monkeypatch.setattr(models, "make_scorer", lambda variant, weights, device, precision, threads=None, code=None, adapter=None: LoudnessScorer(adapter))
+    monkeypatch.setattr(models, "make_scorer", lambda variant, weights, device, precision, threads=None, code=None, adapter=None: LoudnessScorer(
+        adapter, "yamnet-ft:head-final" if variant == "yamnet-ft" else "fake"))
     monkeypatch.setitem(tool.COMMANDS, "train", fake_train)
     inputs = tmp_path / "input/notebooks/me"
     (inputs / "prepare").mkdir(parents=True)
@@ -409,4 +410,7 @@ def test_notebook_4_with_its_real_tools_and_a_server_that_cuts_every_source_off_
     report = json.loads((tmp_path / "working/results/report.json").read_text())
     assert report["data"]["clean_only"] is False and report["server"]["ast-lora@v3budget"]["found_mixed"]["laughter"]
     assert set(report["banks"]) == {"yamnet", "yamnet-head", "ast-cut1s", "ast-lora"}
-    assert "| ast-lora | laughter |" in (tmp_path / "working/results/report.md").read_text()
+    text = (tmp_path / "working/results/report.md").read_text()
+    assert "| ast-lora | laughter |" in text and "5 models were trained, each without one fold." in text
+    assert report["lora_dev"]["models"] == 5 and report["lora_dev"]["clips"] == report["lora_dev"]["of"] > 0  # all dev clips choose the levels
+    assert set(json.loads((tmp_path / "working/results/training-folds.json").read_text())) == set("01234")

@@ -7,9 +7,10 @@ on AudioSet (em11_compare.PINS), its time position embeddings cut to the 0.975 s
 to 1 s. Everything is frozen except LoRA adapters (rank 6 on the query and value matrices) and a new output
 layer with one score per reaction, which starts from AST's own weights for the matching AudioSet classes.
 
-One model (no control, no second arm): it trains on the comparison's dev clips outside one fold, more FSD50K
-dev clips the comparison does not use, and the clips ``added`` fetches, and scores the fold's dev clips and the
-eval clips. Its levels come from that fold's dev clips alone, so they are noisier than the others'.
+The model to keep (no control, no second arm) trains on the comparison's dev clips outside fold 0, more FSD50K
+dev clips the comparison does not use, and the clips ``added`` fetches, and scores the eval clips. The same model
+is trained again without each other fold; each scores the dev clips of the fold it never heard, so the levels
+come from all dev clips.
 
 Stages (each takes --help):
 

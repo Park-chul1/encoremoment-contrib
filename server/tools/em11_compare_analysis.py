@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 import multiprocessing
+import re
 import statistics
 import sys
 import time
@@ -395,6 +396,18 @@ def _pct(k, n):
     return f"{k}/{n} ({100 * k / n:.0f}%)" if n else "—"
 
 
+def _about_lora(dev: dict | None) -> str:
+    """What the report says about ast-lora: how its levels were chosen depends on how many folds' models scored dev clips."""
+    text = "`ast-lora` is AST with LoRA adapters and a new output layer trained on dev clips (em11_ast.py). "
+    if not dev or dev["models"] < 2:
+        return text + ("One model was trained: its levels come from the dev clips of the one fold it did not train on, so they are "
+                       "noisier than the others', and the same model scores the eval clips. It is charged `ast-cut1s`'s time per window.\n")
+    return text + (f"{dev['models']} models were trained, each without one fold. Each dev clip is scored by the one that never trained "
+                   f"on it or on its uploader ({dev['clips']} of {dev['of']} dev clips), so its levels are chosen like the others'. "
+                   "One of them, the model to use, also scores the eval clips: its levels come from all these models' scores "
+                   "together, so they may fit it a little less well than levels of its own. It is charged `ast-cut1s`'s time per window.\n")
+
+
 def versus_today(result: dict) -> list[str]:
     """The fine-tuned models against the server today, per reaction of the server: on the eval clips, through
     ServerSession, at levels with detector-v3's false-open budget on dev."""
@@ -447,9 +460,7 @@ def report(result: dict) -> str:
            "scored by a fold model that never trained on it or on its uploader, so their levels are chosen like the others'; "
            "eval clips are scored by the final model, trained on every dev clip. They are charged YAMNet's time per window.\n"]
           if set(names) & {"yamnet-head", "yamnet-full"} else []),
-        *(["`ast-lora` is AST with LoRA adapters and a new output layer trained on dev clips (em11_ast.py). One model was trained: "
-           "its levels come from the dev clips of the one fold it did not train on, so they are noisier than the others', and the same "
-           "model scores the eval clips. It is charged `ast-cut1s`'s time per window.\n"] if "ast-lora" in names else []),
+        *([_about_lora(result.get("lora_dev"))] if "ast-lora" in names else []),
         *versus_today(result),
         "## 1. Ranking without thresholds (eval, clean clips)\n",
         "Average precision (AP) per reaction. *Curated*: the reaction and living-room clips; *+ everyday*: "
@@ -647,6 +658,11 @@ def analyze(args) -> dict:
         levels[name] = choose_levels(dev, selection, labels)
         print(f"{name}: levels " + ", ".join(f"{r} {levels[name][r]['level']:g}" for r in core.REACTIONS), file=sys.stderr)
     eval_scores = {n: {k: v for k, v in t.items() if k.startswith("eval/")} for n, t in clip_scores.items()}
+    lora_dev = None
+    if "ast-lora" in tables:  # how many folds' models scored the dev clips the levels come from
+        lora_dev = {"clips": len(dev_scores["ast-lora"]), "of": sum(k.startswith("dev/") for k in keys),
+                    "models": len({m["scorer"].get("adapter_sha256") for m in metas["ast-lora"]
+                                   if re.fullmatch(r"fold-\d+\.json", Path(m.get("selection") or "").name)})}
     base = "yamnet" if "yamnet" in tables else next(iter(tables))
     free = thresholdless(eval_scores, selection, labels, base)
     single = {name: [_eval_scores_of(core.load_bank(f)[0], keys, f"--single {f}") for f in files]
@@ -715,7 +731,7 @@ def analyze(args) -> dict:
         "banks": {n: m for n, m in metas.items()},
         "latency_ms": {c: job["latency_ms"] for c, job in configs.items()},
         "thresholdless": free, "levels": levels, "server": server, "mcnemar": tests, "mcnemar_v3": tests_v3,
-        "budget": budgets, "transfer": carried, "timing": timing,
+        "budget": budgets, "transfer": carried, "timing": timing, "lora_dev": lora_dev,
         "precision_check": checks,
         "sanity": json.loads(Path(args.sanity).read_text()) if args.sanity else None,
     }
