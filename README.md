@@ -94,6 +94,7 @@ flowchart LR
 ## 🧠 What Fine-tuning Bought Us
 
 We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe's smile score** for faces. They found fewer than half of the laughs and could not detect cheering or applause at all. We trained four models in **Kaggle Notebooks** on public datasets, then measured each on held-out clips and people exactly as the server runs them.
+[Team architecture PDF (한국어)](docs/diagrams/Encore_Moment_Team_Architecture.pdf) · [Diagram guide (한국어)](docs/diagrams/architecture-guide.ko.md) · [V1 image](docs/diagrams/v1.png) · [V2 image](docs/diagrams/v2.png) · [Deployment image](docs/diagrams/deployment.png) · [Editable draw.io source](docs/diagrams/encore-moment.drawio)
 
 | Version · input | Training data | What we trained | Kaggle notebook |
 |---|---|---|---|
@@ -156,6 +157,13 @@ xychart-beta
 - **What it cost:** the face detector found a face in 18 of 23 windows instead of 23. That is why Q87 is the default and Q80/Q75 are opt-in: the smaller files are measured, but their effect on expression accuracy is not.
 - Codecs are negotiated independently, so a peer without WebP or Opus falls back to JPEG/RGB or PCM instead of failing.
 - Per-hour figures scale the fixed-portrait test; a moving scene measured 124,976 B per 12 s at Q87 (≈37 MB/h). Byte totals are WebSocket payloads only (no TCP/TLS framing or control messages). [Upload study](docs/v1-upload-quality.md)
+| Path | Evidence | Remaining demonstration |
+|---|---|---|
+| V1 remote inference | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Run the presentation laptop's camera and mic through its SSH tunnel and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
+| V2 on-device inference | Both Kaggle exports and the public Face Landmarker matched the expected hashes. At both 10 and 25 fps, a fixed face and recorded laugh produced one ready VP8/Opus WebM covering a full 30 s, three SQLite revisions, face detection in 87/87 windows and zero audio drops. A separate 1 s camera outage remained visible after the cadence fix. | Verify the presentation webcam and microphone. GStreamer decoded both tracks. The FFmpeg 8.0.1 end-of-file Opus warning also appeared on a control WebM. See the [test results and Kaggle sources](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01). |
+| PC storage | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite. One event produced OPEN, UPDATE and FINAL at cursors 1, 2 and 3. | The desktop journal is in main through [PR #88](https://github.com/SWE-encore/encoremoment/pull/88). `--log PATH` also records a JSON Lines trace. |
+| Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | The RunPod demo ran with history disabled. Configure the PostgreSQL connection and enable `--record-history` to retain FINALs there. |
+| Deployment | The verified RunPod service used three Python environments and a 50 GB volume. Team `main` contains Docker Compose and Kubernetes definitions. | The fine-tuned V1 container overlays were checked in the integration build. A live GPU Kubernetes rollout is pending. |
 
 ---
 

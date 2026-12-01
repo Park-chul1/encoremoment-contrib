@@ -38,7 +38,7 @@ class GstCamera:
         # drops stale samples. Dropping encoded buffers would damage a fragment.
         self.pipeline = Gst.parse_launch(
             f"{source} name=camera ! {decode} ! videoconvert ! videoscale ! "
-            "videorate drop-only=true max-rate=10 ! "
+            "videorate name=cadence drop-only=true skip-to-first=true max-duplication-time=100000000 ! "
             "video/x-raw,format=I420,width=640,height=360,framerate=(fraction)[1/1,10/1] ! tee name=t "
             "t. ! queue ! vp8enc deadline=1 keyframe-max-dist=10 target-bitrate=600000 ! "
             "splitmuxsink name=ring max-size-time=1000000000 send-keyframe-requests=true "
@@ -51,6 +51,7 @@ class GstCamera:
             camera.set_property("device", os.environ.get("ENCORE_CAMERA_DEVICE", "/dev/video0"))
         elif source == "videotestsrc":
             camera.set_property("is-live", True)
+        self.cadence = self.pipeline.get_by_name("cadence")
         self.ring = self.pipeline.get_by_name("ring")
         self.ring.set_property("location", str(directory / "%08d.webm"))
         self.source_caps = None
@@ -67,6 +68,11 @@ class GstCamera:
         event = info.get_event()
         if event.type == self.Gst.EventType.CAPS:
             caps = event.parse_caps()
+            # Fast cameras need regular 100 ms recording slots. Drop-only keeps
+            # 25 fps timestamps (80/120 ms spacing), leaving false 20 ms holes.
+            # Preserve native timing for slower cameras and unknown rates.
+            known, num, den = caps.get_structure(0).get_fraction("framerate")
+            self.cadence.set_property("drop-only", not (known and num > 10 * den))
             if self.source_caps is not None and not self.source_caps.is_equal(caps):
                 self.new_fragment()
             self.source_caps = caps
