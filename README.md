@@ -5,93 +5,158 @@
   <em>By the time you hit record, the moment’s already over.</em>
 </p>
 
-<p align="center">CSE406 Software Engineering · Group Encore · Hanyang University</p>
+<p align="center">CSE406 Software Engineering · Group Encore · Hanyang University · with LG Electronics</p>
+
+<p align="center">
+  <a href="#what-it-does">What it does</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#fine-tuning">Fine-tuning</a> ·
+  <a href="#traffic">Traffic</a> ·
+  <a href="#on-device">On-device for LG</a> ·
+  <a href="#tradeoffs">V1 vs V2</a> ·
+  <a href="#decisions">Decisions</a> ·
+  <a href="#quick-start">Quick start</a>
+</p>
 
 ---
 
-## 💁🏻‍♂️ Proposal
+<a id="what-it-does"></a>
 
-Encore Moment captures an audience's reactions while they watch something together. When a viewer laughs, screams, or gasps, it saves the moments before and after the reaction as a clip for review in Tonight's Highlights.
+## 💁🏻‍♂️ What It Does
 
-This repository builds Encore Moment as a PC application, the platform where the team can access the camera, microphone, and playback audio that detection needs. The goal is to run the same flow on LG home devices such as a smart TV, the CLOiD home robot, and an LG gram laptop, so that people's reactions can be saved as memories wherever they are captured.
+Encore Moment is a desktop app that watches the audience, not the screen. While people watch something together, it listens to the room microphone and looks at the audience camera. When someone **laughs, screams, gasps, cheers, or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
+
+The whole project comes down to three tensions we had to resolve:
+
+1. **Accuracy vs. size.** Big models hear and see reactions better, but LG's TV and robot cannot host a GPU-sized model.
+2. **Analysis vs. traffic and privacy.** The detector needs camera and microphone input, but streaming a living room to a server is expensive and invasive.
+3. **Speed vs. context.** A reaction is detected *after* it starts, yet the clip must show what caused it.
+
+We answered them with **two versions that share one app**: V1 runs large fine-tuned models on a remote GPU, V2 runs small fine-tuned models on the viewer's own CPU. Both keep the footage on the PC, send only compressed analysis samples (V1) or nothing at all (V2), and record from a rolling buffer so the clip starts before the reaction.
 
 ---
 
-## ⚙️ System Architecture
+<a id="architecture"></a>
 
-[Current desktop data flows, fine-tuned models and event storage](docs/desktop-runtime.md) · [Model profiles and results](docs/app-versions.md) · [Deployment](deploy/README.md)
+## ⚙️ Architecture
 
-**Submission B deployment target**
+```mermaid
+flowchart LR
+    subgraph PC["Viewer's PC · Qt for Python (PySide6)"]
+        cap["Camera + microphone<br/>GStreamer · QAudioSource<br/>echo cancellation"]
+        ring["Rolling disk buffer<br/>VP8 640×360 + mic PCM<br/>last 35 s"]
+        cmp["🗜️ COMPRESS<br/>320×180 WebP Q87<br/>16 kHz mono Opus 24 kbps<br/>4.54 MB → 97 KB per 12 s"]
+        sess["Session client"]
+        evt["Event handling<br/>clip window · SQLite log"]
+        clip[("WebM clips + JSON index<br/>MP4 export via FFmpeg")]
+        subgraph V2["V2 · on-device · CPU · 0 B uploaded"]
+            v2rx["Loopback receiver<br/>127.0.0.1"] --> v2a["YAMNet + team head<br/>3.7 M params"] & v2f["MediaPipe + team head<br/>1,858 weights"]
+            v2a & v2f --> v2r["EM-11 reaction rules"]
+        end
+        cap -->|recording quality| ring --> clip
+        cap -->|analysis samples| cmp --> sess
+        sess -->|"RGB + PCM16 (no network)"| v2rx
+        v2r -->|event_update| sess
+        sess --> evt -->|capture window| clip
+    end
+    subgraph POD["V1 · RunPod GPU Pod · RTX 4000 Ada"]
+        rx["websockets receiver"] --> ast["AST + LoRA · GPU<br/>≈87 M params"] & face["YuNet + ConvNeXt-Tiny<br/>CPU · 110 MB"]
+        ast & face --> rules["EM-11 reaction rules"]
+        rules -.->|"FINAL, if history is on"| db[("SQLite outbox → PostgreSQL<br/>Amazon RDS optional")]
+    end
+    sess ==>|"WebP + Opus · 64.7 kbps · SSH tunnel"| rx
+    rules -->|"event_update JSON only"| sess
 
-![Encore Moment System Architecture. The PC sends microphone audio and sampled audience-camera frames to the server. The Kubernetes inference service detects reactions and signals the PC to save a local clip.](docs/images/system-architecture.svg)
+    classDef compress fill:#FFF4D6,stroke:#E0A100,stroke-width:3px,color:#3D2E00
+    classDef local fill:#E8F6EF,stroke:#0B7A55,color:#0B3D2B
+    classDef remote fill:#EAF0FD,stroke:#2457C5,color:#102A5C
+    class cmp compress
+    class v2rx,v2a,v2f,v2r local
+    class rx,ast,face,rules remote
+```
 
-The desktop client uses the viewer’s camera and microphone. The camera starts off. When the viewer enables it, the client keeps recent audience footage in a rolling disk buffer and sends sampled camera frames for analysis. The content player provides an echo-cancellation reference so the server can distinguish audience sounds from the soundtrack. With the camera off, microphone-based detection can still add events to the timeline.
+**Two paths leave the camera.** The **recording path** stays on the PC at clip quality. The **analysis path** is shrunk to 320×180 frames and 16 kHz mono audio, then compressed (V1) or passed over loopback (V2). The detector never returns media, only events: an ID, a phase, the reaction, its intensity, and capture timestamps.
 
-The server combines audio and facial cues and sends a timestamped recording signal back to the PC. **OPEN** protects the available footage starting 15 seconds before the trigger. **UPDATE** extends the window on a repeat detection. **FINAL** schedules local export once the post-event footage is available. The default window ends 10 seconds after the trigger.
+**How an event becomes a clip.** **OPEN** protects footage from 15 s before the trigger. **UPDATE** (a repeat detection of the same event) extends the end by 5 s. **FINAL** marks the end of detection, and the PC writes the WebM once the post-event footage exists. Example: first trigger at 1:40 → 1:25–1:50; a re-trigger at 1:44 → 1:25–1:55. A clip is at most 60 s.
 
-The target server has a session API, a Redis work queue, an inference worker, and PostgreSQL event storage. Docker Compose on AWS EC2 is the initial deployment target. The same services must also be deployable on a GPU-capable **Kubernetes** cluster under Requirement 13. The dotted EM-29 path shows optional managed PostgreSQL history on Amazon RDS for finalized event metadata. [Submission B specifications](documents/submission-b/sections/specifications.tex) · [EM-29](https://github.com/SWE-encore/encoremoment/pull/15)
+| Where | Store | Contents |
+|---|---|---|
+| Viewer's PC | WebM files + JSON clip index | The clips and their status |
+| Viewer's PC | `sessions.sqlite3` (`session_log`) | Session, controls, every event revision (OPEN, UPDATE, FINAL) |
+| V1 server, optional | SQLite outbox → PostgreSQL `reaction_events` | One row per finalized event. **No audience media** |
 
-For a demonstration, the Chrome prototype substitutes shared-tab audio and frames for the desktop sensors. The native desktop demo uses fixtures for clip review. [Run the prototype](client/tab-demo/README.md) · [Desktop implementation](docs/architecture.md)
+[Architecture guide (Korean)](docs/diagrams/architecture-guide.ko.md) · [V1](docs/diagrams/v1.png) · [V2](docs/diagrams/v2.png) · [Deployment](docs/diagrams/deployment.png) · [draw.io source](docs/diagrams/encore-moment.drawio) · [Message contract](contracts/README.md)
 
-<a id="runtime-verification"></a>
+---
 
-### V1 and V2 runtime verification · 2026-12-01
+<a id="fine-tuning"></a>
 
+## 🧠 What Fine-tuning Bought Us
+
+We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe's smile score** for faces. They found fewer than half of the laughs and could not detect cheering or applause at all. We trained four models in **Kaggle Notebooks** on public datasets, then measured each on held-out clips and people exactly as the server runs them.
 [Team architecture PDF (한국어)](docs/diagrams/Encore_Moment_Team_Architecture.pdf) · [Diagram guide (한국어)](docs/diagrams/architecture-guide.ko.md) · [V1 image](docs/diagrams/v1.png) · [V2 image](docs/diagrams/v2.png) · [Deployment image](docs/diagrams/deployment.png) · [Editable draw.io source](docs/diagrams/encore-moment.drawio)
 
-Both versions use the desktop camera and microphone, the same five reaction types (laughter, scream, gasp, cheering and applause), and the same local clip recorder. The difference is where inference runs. The original figure above shows the Submission B deployment target. The two diagrams below show what the desktop actually connects to.
+| Version · input | Training data | What we trained | Kaggle notebook |
+|---|---|---|---|
+| V1 · sound | FSD50K, extra Freesound gasps, VocalSound negatives, Zeroth-Korean speech behind clips | LoRA (rank 6) on AST query/value in all 12 layers + new 6-way head: **225,798 trainable numbers, ~1 MB file** | 4 · [`em11-ast-finetune`](server/tools/kaggle/em11-ast-finetune.ipynb) |
+| V1 · face | FER2013 + FER+ labels, CelebA, RAVDESS, GRID | ConvNeXt-Tiny on YuNet-aligned 112 px faces, every layer | 5 · [`em-face-convnext`](server/tools/kaggle/em-face-convnext.ipynb) |
+| V2 · sound | FSD50K development set | Output layer on frozen YAMNet embeddings, 14 epochs | 3 · [`em11-finetune`](server/tools/kaggle/em11-finetune.ipynb) |
+| V2 · face | Same face data and splits | 52 blendshapes + 3 head-pose values → 55·32·2 network, **1,858 weights** | 6 · [`em-face-mediapipe`](server/tools/kaggle/em-face-mediapipe.ipynb) |
 
-#### V1 · Remote GPU inference
+### Sound: reactions found on evaluation clips (strong sound alone)
+
+| Reaction | Off-the-shelf YAMNet | **V1 · AST + LoRA** | **V2 · YAMNet + head** |
+|---|---|---|---|
+| Laughter (236 clips) | 104 (44%) | **170 (72%)** | 135 (57%) |
+| Scream (113) | 78 (69%) | **84 (74%)** | 74 (65%) |
+| Gasp (43) | 22 (51%) | **32 (74%)** | 27 (63%) |
+| Cheering (85) | not detected | **74 (87%)** | 54 (64%) |
+| Applause (100) | not detected | **81 (81%)** | 69 (69%) |
+| **All five (577)** | **204 (35.4%)** | **441 (76.4%)** | **359 (62.2%)** |
+
+- **V1 doubles recall** (35.4% → 76.4%) and the laughter gain is significant (p < .0001). Ranking quality (AP) rose most where the baseline was weakest: gasp .223 → .611, laughter .633 → .840.
+- **V2 gains +26.8 points** with the same network, the same input and the same 6 ms per window as the published model. At the baseline's false-event budget it also opens **fewer false events** than the baseline on all three original reactions (laughter 98 → 74, scream 113 → 55, gasp 215 → 175).
+
+### Face: smiles found vs. false opens (people never seen in training)
+
+| Model | Laughing faces found (of 256) | False opens (of 2,304) |
+|---|---|---|
+| Off-the-shelf MediaPipe smile | 175 (68%) | 647 (28%) |
+| **V1 · ConvNeXt-Tiny** | **231 (90%)** | 426 (18%) |
+| **V2 · MediaPipe + head** | 139 (54%) | **239 (10%)** |
+
+Both face models cut false opens (−34% and −63%). V1 also finds more faces. V2 finds fewer, which is acceptable because **a face never opens a reaction on its own**; it only lets a weaker sound count, so a wrong face is the more expensive error.
+
+[Audio study (EM-11)](docs/em-11-model-comparison.md) · [Face study](docs/face-models.md) · [Rules and thresholds](docs/app-versions.md)
+
+---
+
+<a id="traffic"></a>
+
+## 🗜️ Traffic: What Compression Saves
+
+The detector needs only what a person would need to judge a reaction: a small frame every 0.48 s and mono speech-band audio. Everything else stays on the PC. We measured the same 12-second input (a fixed portrait and a recorded laugh) through the real client and server with each payload:
+
+| Payload (V1) | Uploaded per 12 s | Bitrate | Per hour | 2-hour movie | vs. raw | Face found (of 23 windows) |
+|---|---|---|---|---|---|---|
+| Raw RGB + PCM16 | 4,537,091 B | 3.02 Mbps | 1.36 GB | 2.72 GB | — | 23 / 23 |
+| JPEG Q85 + PCM16 | 540,587 B | 360 kbps | 162 MB | 324 MB | −88.1% | 23 / 23 |
+| **WebP Q87 + Opus 24 kbps** (default) | **96,984 B** | **64.7 kbps** | **29 MB** | **58 MB** | **−97.9%** | 18 / 23 |
+| WebP Q75 + Opus 24 kbps (`--webp-quality 75`) | 66,888 B | 44.6 kbps | 20 MB | 40 MB | −98.5% | not evaluated |
+| **V2 on-device** | **0 B** | — | **0** | **0** | **−100%** | uncompressed RGB over loopback |
 
 ```mermaid
-flowchart TB
-    subgraph PC["Viewer's PC"]
-        capture["Camera and microphone"]
-        session["PySide6 desktop session"]
-        buffer["GStreamer rolling disk buffer"]
-        clip["Local WebM and JSON clip index"]
-        capture --> session
-        capture --> buffer --> clip
-        session -->|Event capture times| clip
-    end
-    subgraph POD["RunPod GPU host"]
-        ws["Python websockets session server"]
-        audio["AST + LoRA · PyTorch CUDA"]
-        face["YuNet + ConvNeXt-Tiny · OpenCV and ONNX Runtime CPU"]
-        detect["EM-11 reaction rules"]
-        ws --> audio --> detect
-        ws --> face --> detect
-    end
-    session -->|WebSocket · WebP samples and Opus audio| ws
-    detect -->|OPEN / UPDATE / FINAL metadata| session
-    detect -.->|FINAL if history is enabled| db["SQLite outbox → PostgreSQL"]
+xychart-beta
+    title "Upload per hour of viewing (MB)"
+    x-axis ["Raw RGB+PCM", "JPEG+PCM", "WebP Q87+Opus", "WebP Q75+Opus", "V2 on-device"]
+    y-axis "MB per hour" 0 --> 1400
+    bar [1361, 162, 29, 20, 0]
 ```
 
-The PC keeps recording-quality footage. The server returns IDs, phases and timestamps so the PC can pin the preceding 15 seconds, extend the window on a repeat trigger, and save through 10 seconds after the last trigger. Control acknowledgements and live diagnostic scores also use the return connection.
-
-#### V2 · On-device inference
-
-```mermaid
-flowchart TB
-    subgraph PC["Viewer's PC · CPU"]
-        capture["Camera and microphone"]
-        session["PySide6 desktop session"]
-        local["Local detector · loopback WebSocket"]
-        audio["TensorFlow YAMNet + trained audio head"]
-        face["MediaPipe Face Landmarker + trained face head"]
-        event["EM-11 reaction rules"]
-        buffer["GStreamer rolling disk buffer"]
-        clip["Local WebM and JSON clip index"]
-        capture --> session
-        capture --> buffer --> clip
-        session -->|RGB samples and PCM audio| local
-        local --> audio --> event
-        local --> face --> event
-        event -->|Event metadata| session
-        session -->|Event capture times| clip
-    end
-```
-
+- **WebP + Opus is 82.1% smaller than JPEG + PCM** and 97.9% smaller than raw. All three V1 runs delivered the same laughter event (OPEN → UPDATE → FINAL) with zero dropped audio chunks.
+- **What it cost:** the face detector found a face in 18 of 23 windows instead of 23. That is why Q87 is the default and Q80/Q75 are opt-in: the smaller files are measured, but their effect on expression accuracy is not.
+- Codecs are negotiated independently, so a peer without WebP or Opus falls back to JPEG/RGB or PCM instead of failing.
+- Per-hour figures scale the fixed-portrait test; a moving scene measured 124,976 B per 12 s at Q87 (≈37 MB/h). Byte totals are WebSocket payloads only (no TCP/TLS framing or control messages). [Upload study](docs/v1-upload-quality.md)
 | Path | Evidence | Remaining demonstration |
 |---|---|---|
 | V1 remote inference | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Run the presentation laptop's camera and mic through its SSH tunnel and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
@@ -100,56 +165,92 @@ flowchart TB
 | Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | The RunPod demo ran with history disabled. Configure the PostgreSQL connection and enable `--record-history` to retain FINALs there. |
 | Deployment | The verified RunPod service used three Python environments and a 50 GB volume. Team `main` contains Docker Compose and Kubernetes definitions. | The fine-tuned V1 container overlays were checked in the integration build. A live GPU Kubernetes rollout is pending. |
 
-On the same 12-second fixed-portrait/laughter input, the V1 client sent **4,537,091 B** with RGB + PCM, **540,587 B** with JPEG Q85 + PCM and **96,984 B** with WebP Q87 + Opus at 24 kbps. WebP + Opus reduced the binary message payload by **82.06% versus JPEG + PCM**. All three runs delivered the laughter event with zero dropped audio chunks. The face-detected flag appeared in 23, 23 and 18 of 23 analysis windows respectively. These counts describe this fixture. The byte totals exclude control messages and network framing.
+---
 
-**Running the profiles.** From the repository root, with the model folders and Python environments prepared, use the commands below. Enable the camera in the desktop UI to exercise face inference and clip export. [Model files and environment setup](docs/app-versions.md) · [PostgreSQL setup and restart check](deploy/README.md) · [Event schema and primary key](server/sql/001_reaction_events.sql)
+<a id="on-device"></a>
 
-```sh
-# V1: use the SSH user, host and port shown by your GPU provider.
-ssh -N -L 8765:127.0.0.1:8765 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST"
-# On the PC, in another terminal while the tunnel is open:
-PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765
+## 📺 Why V2 Must Fit LG Hardware
 
-# V2: run the CPU detector on the PC. The desktop Python must include the YAMNet dependencies.
-PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --local-server device \
-  --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
-```
+The goal is to run the same flow where people actually watch together: an **LG smart TV**, the **CLOiD home robot**, or an **LG gram** laptop. None of them has a datacenter GPU.
+
+| Target | Processor (public information) | What it means for us |
+|---|---|---|
+| LG OLED evo 2026 (C6, G6, W6) | **α11 AI Processor 4K Gen3**, an LG SoC with a "Dual AI Engine"; LG reports a 5.6× NPU gain over the 2025 α9 Gen8 | LG uses that NPU for picture and sound processing, so a third-party detector should plan on the Arm CPU budget left beside webOS |
+| Earlier LG OLED (2024) | α9 family on a **quad-core Arm Cortex-A78 CPU + Mali-G510 GPU** (Arm) | A realistic floor for installed TVs: four mobile-class cores, no CUDA |
+| LG CLOiD (CES 2026) | An LG **chipset integrated into the head** that acts as the robot's brain; LG has not published its model or specifications | Shared with LG's own vision-language and vision-language-action models, so a reaction detector must be a small guest |
+| LG gram | Laptop x86 CPU | Same as our test PC |
+
+That is why V2 uses **small models** and V1 does not try to run on a device:
+
+| | V1 · server models | V2 · on-device models |
+|---|---|---|
+| Sound | AST: ≈87 M params. **141 ms per window on 2 CPU threads** (needs a GPU: 11 ms on a T4) | YAMNet: **3.7 M params, 6.1 ms per window on 2 CPU threads** (23× faster) |
+| Face | YuNet + ConvNeXt-Tiny: `convnext.onnx` ≈110 MB, 24–71 ms on 2 CPU threads | MediaPipe Face Landmarker + a **1,858-weight** head (a few dozen KB) |
+| Budget per 0.48 s window | Too heavy for a shared TV CPU | Fits with room to spare on a desktop CPU |
+
+**What we measured and what we did not.** V2 ran end-to-end on a PC CPU at 10 and 25 fps (faces in 87/87 windows, zero dropped audio). We have **not** run it on a TV or on CLOiD. YAMNet is a MobileNet that ports routinely to mobile NPUs, and both team heads are tiny, so V2 is the version we would port first; the port itself is future work.
 
 ---
 
-## 📹 Video
-**Demo video coming soon.**
+<a id="tradeoffs"></a>
 
-<!-- Replace VIDEO_ID with the YouTube video ID once the demo is uploaded.
-<a href="https://www.youtube.com/watch?v=VIDEO_ID">
-  <img src="https://img.youtube.com/vi/VIDEO_ID/maxresdefault.jpg" alt="Watch the demo video" width="100%">
-</a>
--->
+## ⚖️ V1 vs V2: What We Gave Up for What
+
+| | **V1 · Server (RunPod GPU)** | **V2 · On-device (CPU)** | V2 relative to V1 |
+|---|---|---|---|
+| Sound recall, five reactions | **76.4%** (441/577) | 62.2% (359/577) | **−14.2 pp** (−82 clips) |
+| Laughter recall | **72%** | 57% | −15 pp |
+| Face: laughing faces found | **90%** | 54% | −36 pp |
+| Face: false opens | 18% | **10%** | **−44% false opens** |
+| Upload while watching | 64.7 kbps, ≈29 MB/h | **0 B** | **−100%** |
+| Audience data leaving the home | Compressed samples (no recordings) | **None** | Strongest privacy |
+| Works offline | No | **Yes** | |
+| Running cost | GPU Pod per session host | **None** | |
+| Model update | Swap files on the server once | Ship to every device | V1 easier |
+| Fits LG TV / CLOiD | No | **Designed to** (not yet ported) | |
+
+**The trade in one sentence:** V2 gives up about **14 points of sound recall and 36 points of face recall**, and in return sends **zero bytes**, needs **no GPU**, works **offline**, and opens **44% fewer false face matches**. Both versions are still far ahead of the off-the-shelf baseline (35.4% sound recall). We kept both because they answer different deployments: V1 where a home has bandwidth and the service runs a GPU, V2 where the device is the product.
+
+---
+
+<a id="decisions"></a>
+
+## 🧭 Decisions We Argued About
+
+Each row was a real fork in the project. The linked documents keep the measurements that decided it, including the ones that went against us.
+
+| Question | What we tried | What we chose, and why |
+|---|---|---|
+| Server or device? | One server design (Submission B) | **Both, behind one message contract.** V1 maximizes accuracy; V2 is the only one an LG device can host. Switching is one flag (`--profile`, `--local-server device`); nothing else in the app changes |
+| Fine-tune all of YAMNet or only its head? | `yamnet-full` and `yamnet-head` | **Head only.** Full fine-tuning found more laughs (65%) but opened *more* false laughs (132 vs 98) and screams (189 vs 113). The head was the only variant that beat the baseline on both recall and false events |
+| Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because thresholds came from one fold with 12 gasp clips. We traced it, retrained five fold models, and chose thresholds on all 2,790 dev clips. The second run passed except one condition (104 vs 98 false laughs), which we accepted and recorded |
+| Which face model? | ConvNeXt-Tiny, a network on MediaPipe values | **Neither passed the bar we set before running them.** We use them because they open wrongly far less than MediaPipe's smile, and we restricted faces to *supporting* a sound, never opening one |
+| How small can the upload be? | RGB → JPEG → WebP + Opus, Q87/Q80/Q75 | **WebP Q87 + Opus 24 kbps by default.** Q75 saves another 31% but its effect on expression accuracy is unmeasured, so it stays opt-in |
+| Where do clips live? | Server-side storage in early drafts | **Only on the PC.** The server returns timestamps, not media. Optional server history stores FINAL metadata only |
+| How do we avoid fooling ourselves? | — | Thresholds chosen on dev clips and validation people only. Where evaluation clips were looked at, the report says so. Licences (FSD50K partly, CelebA, RAVDESS: non-commercial) are flagged before any use outside the course |
 
 ---
 
-## 📑 Documentation
+<a id="runtime-verification"></a>
 
-[Encore Moment_blog](https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097)
+## ✅ Verification · 2026-12-01
 
-To build a submission PDF, install a LaTeX distribution with `latexmk`, then run `cd documents/submission-b && latexmk -pdf main.tex` (or `submission-a`). Alternatively, upload the complete ZIP to Overleaf and select `submission-b/main.tex` as the main document. GitHub publication is separate from the course LMS submission and printed copy.
+| Area | Result |
+|---|---|
+| V1 · RunPod | Team AST LoRA and ConvNeXt weights passed checksum checks on an RTX 4000 Ada. `/livez` and `/readyz` returned HTTP 200. A recorded laugh produced OPEN → UPDATE → FINAL inside the Pod; reconnect replay returned one final event. Median server inference at Q87: sound 13.5 ms, face 46.2 ms |
+| V2 · on-device | Both team weights and Face Landmarker matched their SHA-256. At 10 and 25 fps each 30-second run had faces in 87/87 windows, zero dropped audio, three SQLite revisions, and a ready WebM that decoded |
+| Storage | PostgreSQL 18.6 held one FINAL row whose JSON exactly matched the PC's SQLite FINAL |
+| Tests | 375 client tests passed, 2 skipped. CI: `Client integration` and `Server deployment smoke` on Ubuntu |
 
----
-
-## 👨🏻‍💻 Team Members
-
-| Name | Organization | Email |
-|------|---------------|-------|
-| Chul Park | Department of Information Systems, Hanyang University | [parkchul1@hanyang.ac.kr](mailto:parkchul1@hanyang.ac.kr) |
-| Pavel Kim | Department of Information Systems, Hanyang University | [skydish@hanyang.ac.kr](mailto:skydish@hanyang.ac.kr) |
-| Soyeon Seol | Department of Information Systems, Hanyang University | [ssy050915@hanyang.ac.kr](mailto:ssy050915@hanyang.ac.kr) |
-| Yujeong Heo | Department of Information Systems, Hanyang University | [gjdbwjd03@hanyang.ac.kr](mailto:gjdbwjd03@hanyang.ac.kr) |
+**Known limits.** Sound and face were evaluated separately, not together on a real audience. The full presentation path (laptop camera → SSH tunnel → RunPod → local WebM) is the remaining end-to-end demonstration. Compose and Kubernetes configurations render, but no live GPU Kubernetes rollout was performed. V2 has not been ported to LG hardware. Per-requirement status: [R1–R11 acceptance record](docs/em-28-acceptance.md).
 
 ---
+
+<a id="quick-start"></a>
 
 ## 🚀 Quick Start
 
-Run commands from the repository root unless noted otherwise. The full player targets **Ubuntu 24.04 / Python 3.12 / PySide6 6.8.3 / GStreamer 1.24**.
+The full player targets **Ubuntu 24.04 · Python 3.12 · PySide6 6.8.3 · GStreamer 1.24**. Run from the repository root.
 
 ```bash
 sudo apt update
@@ -159,25 +260,27 @@ sudo apt install python3-venv python3-gi gir1.2-gstreamer-1.0 \
 python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q
-cd client
-../.venv/bin/python -m encore_client --demo
+cd client && ../.venv/bin/python -m encore_client --demo
 ```
 
-Use **Open video** to open the original content, then click **Start session**.
-`--demo` automatically starts a local fake server and replays the duplicate-delivery fixture.
-The event table retains one `evt-0004` row; it also appears in Highlights when its phase becomes FINAL.
-The Saved clips tab reads a separate sample index. These sample clips are not recordings of the live events.
-End preserves the current records. Restart the app to create another session; starting a new session in the same window is future work.
+`--demo` starts a built-in fake server that replays recorded events, so the timeline, Highlights and saved clips work without a camera or a model. Click **Open video**, then **Start session**.
 
-To generate and open a test video, run from the repository root:
+**With real detection** (model folders from the Kaggle outputs: [setup](docs/app-versions.md)):
 
 ```bash
-bash client/tools/make_test_video.sh client/samples/test-movie.mp4 30
-cd client
-../.venv/bin/python -m encore_client samples/test-movie.mp4 --demo
+# V2 · on-device: nothing leaves the computer
+PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --local-server device \
+  --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
+
+# V1 · remote GPU: start the server on RunPod (docs/app-versions.md), then tunnel to it
+ssh -N -L 8765:127.0.0.1:8765 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST"
+PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765
 ```
 
-Windows supports contract and UI development mode. Validate the full GStreamer player on Ubuntu.
+Enable the camera in the app for face inference and clip recording. The V1 server has no login of its own: reach it only through the SSH tunnel, never expose its port.
+
+<details>
+<summary>Windows, headless and bench options</summary>
 
 ```powershell
 python -m venv .venv
@@ -187,126 +290,86 @@ cd client
 ..\.venv\Scripts\python -m encore_client --demo --no-player
 ```
 
-To check contract delivery without a window, run `python -m encore_client --demo --headless` from `client/`, using the virtual environment's Python.
-To try reaction detection with your microphone or an audio file, run `scripts/encore-bench` (the test bench in [client/README.md](client/README.md)); `scripts/install-bench-shortcut.sh` adds it to the Ubuntu app menu.
-Select another fixture with `--scenario ../contracts/samples/05_camera_off.json`.
-`--scenario` alone connects to an external fake server; adding `--demo` starts the built-in fake server.
-For the session server, start it as described in [server/README.md](server/README.md) and keep the default `--server ws://127.0.0.1:8765` (through an SSH tunnel for a remote host), or use `--server wss://host`. It serves `/v1/sessions/<session_id>/stream`.
-In normal mode, Start becomes available after the video's first playback anchor is ready.
-Use `--clip-index /path/index.json` to select a saved clip index.
-The default is `artifacts/clip_index.json` in normal mode and `samples/clip_index.json` in demo mode.
+- Headless delivery check: `python -m encore_client --demo --headless` (from `client/`)
+- Test video: `bash client/tools/make_test_video.sh client/samples/test-movie.mp4 30`
+- Live model scores from your microphone: `scripts/encore-bench` ([client/README.md](client/README.md))
+- Smaller V1 upload: add `--webp-quality 80` or `75`
+
+</details>
 
 ---
 
-## 📁 Repository Layout and Responsibilities
+## 📁 Code Map
 
 ```text
-contracts/                  Shared PC/server message contract, fixtures, reference receiver, tests
-server/
-  encore_server/            Session server, YAMNet and optional face/audio fusion
-  tests/                    Detector, session, YAMNet, and client-to-server tests
-client/
-  encore_client/
-    __main__.py             Common entry point and demo server lifecycle
-    player/                 GStreamer content playback, position, epochs, and anchors
-    session/                WebSocket, session state, delivery/deduplication, fake_server
-    bench/                  Test bench: built-in server, live model scores, received events
-    clips/                  Saved clip index model, list, and local preview
-    sensing/                Camera state model; real device adapters are future work
-    ui/                     Integrated workspace, Highlights, shared display helpers
-  tab-demo/                 Chrome demo entry point and launcher
-    sensing/                PCM capture worklet and face-frame selection
-    clips/                  Clip intervals, disk buffer, WebM assembly and saved clip lookup
-    tests/                  Clip policy, codec and browser playback checks
-  tests/                    Native client unit, delivery, UI, and real media tests
-  tools/                    Test video generation
-  docs/                     Existing EM-23 delivery validation records
-samples/                    Synthetic videos and sample index for the clip UI
-scripts/                    Sample regeneration, test bench launcher and app-menu shortcut
-documents/                  Submission sources, PDFs, and source archives
-docs/                       Current architecture, integration decisions and the R1-R11 acceptance record
-.github/                    PR template and Ubuntu CI
-artifacts/                  Local run outputs, excluded from version control
+client/encore_client/
+  sensing/        camera.py, live_mic.py, linear_aec.py, aec_mode.py     camera, microphone, echo cancellation
+  session/        ws.py, session.py, contract.py, journal.py             WebSocket, delivery and dedup, SQLite log
+  clips/          capture.py, recorder.py, export.py, download.py        rolling buffer, WebM, MP4 export
+  player/         GStreamer content player and playback anchors
+  ui/             workspace, Highlights, clip review and trimming
+  bench/          test bench with live model scores
+server/encore_server/
+  server.py, stream.py, session.py      WebSocket session, replay cursor
+  profiles.py                           V1 (`server`) and V2 (`device`) model sets
+  ast_worker.py, face_worker.py         V1 GPU sound worker and face worker
+  audio.py, vision.py, fusion.py        sound and face scoring, EM-11 rules
+  detector.py, history.py               events, optional PostgreSQL history
+server/tools/kaggle/                    training notebooks 1–6
+server/tools/model_folder.py            assembles a model folder and checks SHA-256
+contracts/                              message schema, fixtures, clip-window reference rules
+deploy/                                 Docker Compose, Kubernetes, smoke test
+docs/                                   studies, acceptance record, diagrams
+documents/                              course submission sources and PDFs
+client/tab-demo/                        Chrome tab prototype (labelled prototype, not the product)
 ```
 
-See [architecture.md](docs/architecture.md) for the current data flow and boundaries for future work.
-The [R1–R11 acceptance record](docs/em-28-acceptance.md) lists what `main` passes today, with commands, and what is still open by owner.
-`server/` is a first session server: sessions in memory, YAMNet in the same process. Its README lists what is not done yet.
-`inference/` is a planned component required by the design, **not an implemented service**.
-The [EC2 model setup](deploy/models/README.md) installs YAMNet and MediaPipe Face Landmarker
-on a shared host for command-line inference testing; it does not run the session server.
-This integration does not add empty service skeletons or invent new APIs.
+---
+
+## 📑 Documentation
+
+| Topic | Document |
+|---|---|
+| Runtime data flow and model sources | [docs/desktop-runtime.md](docs/desktop-runtime.md) |
+| V1/V2 profiles, thresholds, RunPod setup | [docs/app-versions.md](docs/app-versions.md) |
+| Audio model study and fine-tuning | [docs/em-11-model-comparison.md](docs/em-11-model-comparison.md) |
+| Face model study | [docs/face-models.md](docs/face-models.md) |
+| Upload size and image quality | [docs/v1-upload-quality.md](docs/v1-upload-quality.md) |
+| Architecture diagrams (Korean) | [docs/diagrams/architecture-guide.ko.md](docs/diagrams/architecture-guide.ko.md) |
+| Requirement acceptance (R1–R11) | [docs/em-28-acceptance.md](docs/em-28-acceptance.md) |
+| Message contract | [contracts/README.md](contracts/README.md) |
+| Deployment and server history | [deploy/README.md](deploy/README.md) |
+| Course submissions | [documents/README.md](documents/README.md) |
+| Project blog | [Encore Moment on Notion](https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097) |
 
 ---
 
-## 📊 Current Behavior and Remaining Work
+## 👨🏻‍💻 Team
 
-The table below records the earlier desktop integration milestone. For the current V1, V2 and database checks, see [Runtime verification](#runtime-verification).
-
-| Component | Current behavior | Remaining work |
+| Name | Role | Email |
 |---|---|---|
-| Contract | encore.v1 schema, six fixtures, delivery ordering, deduplication, generation handling | Media upload contract and review of draft decisions |
-| Content player | Open, play/pause, seek, speed, anchors | Real AEC/sensor pipeline integration and output latency correction |
-| Session | WebSocket connection, event delivery, reconnection that resumes after the last result and re-sends controls first, End that waits for open reactions to finish (EM-20), logs | Real server session API, persistence (EM-29) |
-| UI | Received event timeline, FINAL events ranked by intensity in Highlights, saved clip review | Event-to-exported-clip links, deletion, new sessions in the same window |
-| Sensing state | Camera/microphone capture shown as Off and unavailable; camera state model retained | Device callbacks and control contract integration |
-| Clips | Playback offered only for ready/partial entries with a real, nonempty file | EM-2 buffering, FFmpeg generation/verification, SQLite index |
-| Server/AI | Session server: control acks, YAMNet reaction events with content timecode, replay from a cursor, in memory. fake_server still replays fixtures | Threshold tuning on real audience audio, Redis/PostgreSQL, session HTTP API and authentication, separate inference workers, deployment |
+| Chul Park | Media buffering, transport, deployment, integration | [parkchul1@hanyang.ac.kr](mailto:parkchul1@hanyang.ac.kr) |
+| Pavel Kim | Server sessions, event records, result stream | [skydish@hanyang.ac.kr](mailto:skydish@hanyang.ac.kr) |
+| Soyeon Seol | UI, Highlights, clip review | [ssy050915@hanyang.ac.kr](mailto:ssy050915@hanyang.ac.kr) |
+| Yujeong Heo | Echo cancellation, audio inference, intensity evaluation | [gjdbwjd03@hanyang.ac.kr](mailto:gjdbwjd03@hanyang.ac.kr) |
 
-A `ready` index entry assumes that export has already validated the file. The UI's existence and size checks alone do not guarantee successful decoding.
-When the GStreamer echo probe is missing, the player reports it as unavailable. This must not be interpreted as completed AEC support.
-The server uses YAMNet, the team's 2026-11-05 decision recorded in the contract README; the design document still names PANNs. The model sits behind a one-function adapter (`server/encore_server/models.py`), so changing it changes no message.
-
----
-
-## 🤝 Team Workflow
+All members: Department of Information Systems, Hanyang University.
 
 [![Encore Moment’s one-week sprint from Jira planning through GitHub review, with the team's Slack channels, developer workstations and Tailscale access to AWS EC2.](docs/images/team-workflow.webp)](docs/images/team-workflow.webp)
 
-We track sprint work in Jira and discuss blockers in Slack. Each feature branch goes through a GitHub pull request. The diagram follows the event contract from its Jira ticket to the merged change and shows how developers reach the shared EC2 host. [Event contract PR #1](https://github.com/SWE-encore/encoremoment/pull/1) · [EC2 setup PR #6](https://github.com/SWE-encore/encoremoment/pull/6) · [Team access guide](deploy/models/TEAM_ACCESS.md)
+One-week sprints planned in **Jira**, discussed in **Slack**, merged through **GitHub** pull requests reviewed by a teammate with CI passing. Compute: Kaggle for training, RunPod for GPU inference, an AWS EC2 development host over Tailscale. Documentation in English; discussion and reviews in Korean.
 
-**Use main as the shared baseline, short-lived feature branches for work, and main as the PR base.**
-Do not create a branch for every file edit. A reviewable task can contain multiple commits, with review fixes added to the same branch.
-Official documents and READMEs are written in English. Team discussions, PR descriptions, and review comments are written in Korean.
+<details>
+<summary>Original Submission B design</summary>
 
-```bash
-git switch main
-git pull --ff-only origin main
-git switch -c feat/EM-number-short-description
-# After editing, run tests from the repository root
-python -m pytest -q
-git add <changed-files>
-git commit -m "EM-number: purpose of the change"
-git push -u origin feat/EM-number-short-description
-# Open a PR on GitHub with base: main
-```
+![Submission B architecture: the PC sends microphone audio and sampled camera frames to a Kubernetes inference service, which signals the PC to save a local clip.](docs/images/system-architecture.svg)
 
-- Record the owner, requirement number (R-number), acceptance criteria, and reviewer in the Jira EM ticket/issue. Default to one active implementation task per person.
-- Do not append new work to `player/minimal-player` or `em-1/event-contract`. After the integration PR merges, create new branches from the latest main.
-- Merge a small prerequisite contract/interface into main first. If dependent PRs are unavoidable, document their bases and merge order, then **explicitly check/change the base to main** after the prerequisite merges.
-- If main changes during development, run `git fetch origin`, then `git merge origin/main` on the work branch. Resolve conflicts and rerun tests. Avoid force-pushing shared branches.
-- Explain the change, how to run it, test results, and unimplemented features in the PR. Merge after one teammate reviews it and `Client integration` passes. Device/GPU features also require evidence from the corresponding hardware.
-- Squash and merge ordinary task PRs, then delete their branches. **For this initial integration PR, use Create a merge commit to preserve the original branch histories.** Delete the old branches only after confirming the integration.
-- A repository administrator configures main protection (one reviewer, required CI, restricted force pushes) and automatic branch deletion after merge. This document does not change GitHub settings automatically.
-- Add feature code to the relevant package; do not create another standalone app or duplicate Session state. Update the schema, fixture, receiver, and consuming code in the same PR when changing the contract.
-- Keep fixtures/fake servers distinct from real features. Passing model tests does not establish that real capture or inference is complete.
+| Submission B | Final |
+|---|---|
+| FastAPI → Redis Streams → inference worker | `asyncio` + `websockets` session server calling workers in the same unit |
+| Published YAMNet + MediaPipe on the server | Fine-tuned AST + ConvNeXt on a GPU (V1); fine-tuned YAMNet + MediaPipe heads on the PC (V2) |
+| Laughter, scream, gasp | + cheering, applause |
+| Docker Compose on EC2, then Kubernetes | Ran on RunPod; Compose and Kubernetes configurations in `deploy/` |
+| Raw media upload | WebP + Opus (−82% vs JPEG + PCM), or none (V2) |
 
-The following boundaries follow the roles in the design document; changes require team agreement:
-
-| Owner | Primary scope | Shared review areas |
-|---|---|---|
-| Soyeon Seol | UI, Highlights, clip review | Session and actual device state display |
-| Pavel Kim | Server sessions, records, result stream | contracts and session integration |
-| Yujeong Heo | AEC, audio inference, intensity evaluation | Player audio reference and input/result contracts |
-| Chul Park | Media buffering, transport, deployment, integration | clips, sensing, common entry point, CI |
-
-The design document does not yet assign facial analysis to an owner. Assign an owner in the ticket before implementation.
-
----
-
-## ✅ Validation
-
-`python -m pytest -q` collects both the unittest-based contract/session tests and pytest-based clip tests.
-Windows may skip eight GStreamer-related tests. Ubuntu CI first checks the real media dependencies, then runs the player tests as well.
-GUI tests run offscreen and do not replace validation with real speakers, cameras, or microphones.
-Regenerate sample videos with `python scripts/make_samples.py` from the root (FFmpeg required).
+</details>
