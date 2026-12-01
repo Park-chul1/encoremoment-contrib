@@ -81,6 +81,8 @@ Faces, at these levels (the four conditions together; clips of people that no mo
 
 ## Limits
 
+This evaluation records the original Kaggle study. For the subsequent RunPod GPU test, its 12-second paired audio/face input, and the verification still needed on the presentation PC, see the [December 1 runtime checks](../README.md#runtime-verification).
+
 - **Neither face model passed the bar** set before the runs (significantly more laugh clips than today's smile at a
   comparable level). They are used because they open wrongly less often; that was the team's choice.
 - `startled` opens wrongly twice as often (ConvNeXt) on the test people as on the validation people. The other acted
