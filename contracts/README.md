@@ -63,9 +63,9 @@ Microphone audio goes to the server in binary WebSocket frames, so samples are n
 | `event.event_id` | Stable ID for one reaction. The same across updates, retries and reconnects. |
 | `event.revision` | Increments with every change to the event. `OPEN` is always revision 1. |
 | `event.phase` | `OPEN` (first threshold crossing) → `UPDATE`* → `FINAL` (interval closed, `end_ms` set). |
-| `event.reaction.type` | `laughter`, `scream` or `gasp`. Never changes for an event. |
+| `event.reaction.type` | `laughter`, `scream`, `gasp`, `cheering` or `applause`. Never changes for an event. |
 | `event.reaction.confidence` | Model confidence for that class, 0–1. **Not** intensity. |
-| `event.intensity` | Observable strength, 0–1: `audio` (RMS against room baseline), `visual` (strongest valid face), `combined = max(audio, visual)`. `null` = modality unavailable. |
+| `event.intensity` | Observable strength, 0–1: `audio` (RMS against room baseline), `visual` (the face score that supports this reaction, for the strongest face: smiling or laughing for laughter, cheering and applause, startled for scream and gasp), `combined = max(audio, visual)`. `null` = modality unavailable. |
 | `event.capture.triggers_ms` | Every time the threshold was crossed, ascending. `[0]` is the trigger t0; the rest are re-fires. Revisions may only append. |
 | `event.capture.start_ms` / `end_ms` | Reaction interval. `end_ms` is `null` until `FINAL`. |
 | `event.generations` | Microphone and camera generation in effect at capture. `camera: null` = camera was off. |

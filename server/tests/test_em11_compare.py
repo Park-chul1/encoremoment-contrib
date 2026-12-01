@@ -469,7 +469,6 @@ def test_transfer_reports_dev_average_and_single_models_at_the_dev_level():
 # ---- the whole analysis -------------------------------------------------------------------
 
 def test_analysis_through_serversession(tmp_path):
-    import encore_server.detector as detector
 
     folder = make_data(tmp_path / "data")
     banks = tmp_path / "banks"
@@ -496,7 +495,7 @@ def test_analysis_through_serversession(tmp_path):
                               check=[f"ast-cut1s={banks / 'cut-fp16.npz'}"], timing=timing, sanity=None,
                               out=tmp_path / "out", workers=1, limit=None, commit="abc1234")
     result = analysis.analyze(args)
-    assert detector.REACTIONS == core.PRODUCT and em11.time is time  # nothing leaks out of the replay
+    assert em11.time is time  # nothing leaks out of the replay
 
     lv = result["levels"]
     assert (lv["yamnet"]["laughter"]["level"], lv["yamnet"]["scream"]["level"], lv["yamnet"]["cheering"]["level"]) == (.5, .3, .4)

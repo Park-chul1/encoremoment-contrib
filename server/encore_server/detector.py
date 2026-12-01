@@ -24,15 +24,18 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from .fusion import RollingFusion, TabRules
 
-REACTIONS = ("laughter", "scream", "gasp")
+REACTIONS = ("laughter", "scream", "gasp", "cheering", "applause")  # every type an event can have
 
 
 @dataclass
 class DetectorConfig:
+    """Levels per reaction. A reaction without a level is not detected. These are for YAMNet as published; the
+    fine-tuned models have their own (profiles.py)."""
+
     # v2 (EM-11): laughter .4 -> .25, chosen on FSD50K dev clips (docs/em-11-evaluation.md).
     # v3 (EM-11): scream .4 -> .2, the level those dev clips pointed to; a team decision.
     # Gasp keeps its v1 level: YAMNet cannot tell a gasp from heavy breathing.
@@ -54,7 +57,7 @@ class Frame:
     microphone: int  # microphone generation of the audio
     camera: int | None  # camera generation in effect, None while the camera is off
     aec: str
-    visual: float | None = None
+    faces: dict[str, float] | None = None  # the face model's scores, None without a face
 
 
 @dataclass
@@ -65,11 +68,12 @@ class _Open:
 
 
 class ReactionDetector:
-    def __init__(self, config: DetectorConfig | None = None, tab_rules: TabRules | None = None,
+    def __init__(self, config: DetectorConfig | None = None, rules: Mapping[str, TabRules] | None = None,
                  *, event_prefix: str = "evt") -> None:
+        """``rules``: the reactions whose sound a face may support. Their levels replace the config's."""
         self.config = config or DetectorConfig()
-        self.tab_rules = tab_rules
-        self.fusion = RollingFusion(tab_rules) if tab_rules else None
+        self.rules = dict(rules or {})
+        self.fusions = {reaction: RollingFusion(r) for reaction, r in self.rules.items()}
         self.open: dict[str, _Open] = {}
         self._count = 0
         self._event_prefix = event_prefix
@@ -77,23 +81,23 @@ class ReactionDetector:
     def push(self, frame: Frame) -> list[tuple[dict[str, Any], str]]:
         """Feed one frame. Returns the events that changed, each with its AEC status."""
         cfg = self.config
-        rules = self.tab_rules
         t = (frame.start_ms + frame.end_ms) // 2
         changes = []
-        for reaction in REACTIONS:
+        for reaction, level in cfg.trigger.items():
             raw = min(max(float(frame.scores.get(reaction, 0.0)), 0.0), 1.0)
             score = round(raw, 3)
-            level = cfg.trigger[reaction]
-            if rules and reaction == "laughter":
-                trigger = self.fusion.push(t, raw, frame.visual)
-                hold = rules.holds(raw, frame.visual)
+            rules = self.rules.get(reaction)
+            face = frame.faces.get(rules.face) if rules and frame.faces else None
+            if rules:
+                trigger = self.fusions[reaction].push(t, raw, face)
+                hold = rules.holds(raw, face)
             else:
                 trigger = score >= level
                 hold = score >= level * cfg.release_ratio
             cur = self.open.get(reaction)
             if cur is None:
                 if trigger:
-                    changes.append(self._open(reaction, frame, t, score))
+                    changes.append(self._open(reaction, frame, t, score, face))
                 continue
             ev = cur.event
             if hold:
@@ -101,15 +105,15 @@ class ReactionDetector:
                 ev["reaction"]["confidence"] = max(ev["reaction"]["confidence"], score)
                 strength = max(ev["intensity"]["audio"], frame.intensity)
                 visual = ev["intensity"]["visual"]
-                if frame.visual is not None:
-                    visual = max(visual or 0.0, frame.visual)
+                if face is not None:
+                    visual = max(visual or 0.0, face)
                 ev["intensity"].update(combined=max(strength, visual or 0.0), audio=strength, visual=visual)
                 if trigger and t - ev["capture"]["triggers_ms"][-1] >= cfg.refire_ms:
                     ev["capture"]["triggers_ms"].append(t)
                     ev["revision"] += 1
                     ev["phase"] = "UPDATE"
                     changes.append((copy.deepcopy(ev), cur.aec))
-            elif frame.end_ms - cur.last_active_ms >= (rules.quiet_ms if rules and reaction == "laughter" else cfg.hangover_ms):
+            elif frame.end_ms - cur.last_active_ms >= (rules.quiet_ms if rules else cfg.hangover_ms):
                 changes.append(self._final(reaction))
         return changes
 
@@ -117,14 +121,19 @@ class ReactionDetector:
         """FINAL for every open event: microphone off, stream ended, session end."""
         return [self._final(reaction) for reaction in list(self.open)]
 
-    def _open(self, reaction: str, frame: Frame, t: int, score: float):
+    def reset_fusion(self) -> None:
+        """Forget the observations, not the open events: the media are no longer continuous."""
+        for fusion in self.fusions.values():
+            fusion.reset()
+
+    def _open(self, reaction: str, frame: Frame, t: int, score: float, face: float | None):
         self._count += 1
         ev = {
             "event_id": f"{self._event_prefix}-{self._count:04d}",
             "revision": 1,
             "phase": "OPEN",
             "reaction": {"type": reaction, "confidence": score},
-            "intensity": {"combined": max(frame.intensity, frame.visual or 0.0), "audio": frame.intensity, "visual": frame.visual},
+            "intensity": {"combined": max(frame.intensity, face or 0.0), "audio": frame.intensity, "visual": face},
             "capture": {"triggers_ms": [t], "start_ms": frame.start_ms, "end_ms": None},
             "generations": {"microphone": frame.microphone, "camera": frame.camera},
         }
@@ -132,8 +141,8 @@ class ReactionDetector:
         return copy.deepcopy(ev), frame.aec
 
     def _final(self, reaction: str):
-        if self.fusion and reaction == "laughter":
-            self.fusion.reset()
+        if reaction in self.fusions:
+            self.fusions[reaction].reset()
         cur = self.open.pop(reaction)
         ev = cur.event
         ev["revision"] += 1

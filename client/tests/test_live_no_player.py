@@ -48,6 +48,7 @@ def test_start_sets_the_anchor_before_connecting():
 def test_parse_triggers():
     assert parse_triggers(None) == {}
     assert parse_triggers(["laughter=0.6", "gasp=0.25"]) == {"laughter": 0.6, "gasp": 0.25}
+    assert parse_triggers(["applause=0.9", "cheering=0.7"]) == {"applause": 0.9, "cheering": 0.7}
     for bad in (["laughter"], ["clap=0.5"], ["scream=0"], ["scream=1.5"]):
         with pytest.raises(ValueError):
             parse_triggers(bad)
@@ -60,6 +61,57 @@ def _audio(seq, gen, chunk, cap, pcm):
               "capture_ms": cap, "generation": gen, "chunk": chunk, "sample_rate": 16_000,
               "channels": 1, "encoding": "pcm_s16le", "samples": len(pcm) // 2, "aec": "off"}
     return contract.encode_audio_frame(header, pcm)
+
+
+def test_the_device_version_runs_inside_the_client(monkeypatch, tmp_path):
+    """--local-server device: the profile's models, levels and face rules, and its workers are stopped with it."""
+    from encore_client.live import start_local_server
+    from encore_server import profiles
+
+    class Model:
+        closed = False
+
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            self.closed = True
+
+    asked = []
+
+    def load(profile, folder, *, ast_python=None, ast_device="auto", face_python=None):
+        asked.append((profile.name, folder, face_python))
+        return Model("sound"), Model("face") if face_python else None
+
+    monkeypatch.setattr(profiles.Profile, "load", load)
+    local = start_local_server("device", {}, models=tmp_path, face_python="/face/python")
+    try:
+        assert asked == [("device", tmp_path, "/face/python")]
+        assert local.config == profiles.DEVICE.config and local.model_name == "sound + face"
+        assert local.app.rules == profiles.DEVICE.rules() and local.app.face_model.name == "face"
+    finally:
+        local.stop()
+    assert local.app.face_model.closed
+    sound_only = start_local_server("device", {}, models=tmp_path)
+    try:
+        assert sound_only.app.face_model is None and sound_only.model_name == "sound"
+    finally:
+        sound_only.stop()
+
+
+@pytest.mark.parametrize("options, says", [
+    (["--local-server", "device"], "needs --models"),
+    (["--local-server", "yamnet", "--models", "x"], "only for it"),
+    (["--local-server", "device", "--models", "x", "--trigger", "laughter=0.6"], "loudness or yamnet"),
+    (["--local-server", "yamnet", "--face-python", "x"], "only for it"),
+    (["--local-server", "device", "--models", "/nowhere"], "is missing"),
+])
+def test_options_for_the_device_version_that_do_not_fit_are_refused(capsys, options, says):
+    from encore_client.__main__ import main
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["--headless", "--mic-wav", "none.wav", *options])
+    assert stopped.value.code == 2 and says in capsys.readouterr().err
 
 
 def test_events_are_mapped_to_time_since_start():

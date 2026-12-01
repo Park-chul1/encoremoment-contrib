@@ -72,8 +72,13 @@ def main(argv=None):
                              "16-bit WAV to the server while the session's microphone is on")
     parser.add_argument("--mic", action="store_true",
                         help="capture the PC's default microphone on Start")
-    parser.add_argument("--local-server", choices=("loudness", "yamnet"),
-                        help="start a session server inside the app with this model instead of using --server")
+    parser.add_argument("--local-server", choices=("loudness", "yamnet", "device"),
+                        help="start a session server inside the app with this model instead of using --server; "
+                             "device: the fine-tuned YAMNet and MediaPipe network")
+    parser.add_argument("--models", type=Path, metavar="FOLDER",
+                        help="with --local-server device: its model folder (server/tools/model_folder.py)")
+    parser.add_argument("--face-python", metavar="PYTHON",
+                        help="with --local-server device: Python inside the MediaPipe environment (without it: sound only)")
     parser.add_argument("--trigger", action="append", metavar="REACTION=LEVEL",
                         help="with --local-server: detector trigger level, e.g. laughter=0.6 (repeatable)")
     args = parser.parse_args(argv)
@@ -89,8 +94,10 @@ def main(argv=None):
         parser.error("--mic needs the window (Qt Multimedia); use --mic-wav with --headless")
     if args.local_server and (args.demo or args.scenario):
         parser.error("--local-server is for live sessions; it cannot be combined with --demo or --scenario")
-    if args.trigger and not args.local_server:
-        parser.error("--trigger only applies to --local-server")
+    if args.trigger and args.local_server not in ("loudness", "yamnet"):
+        parser.error("--trigger only applies to --local-server loudness or yamnet")
+    if (args.local_server == "device") != bool(args.models) or args.face_python and not args.models:
+        parser.error("--local-server device needs --models FOLDER; --models and --face-python are only for it")
     if args.sessions < 1:
         parser.error("--sessions must be at least 1")
     if args.sessions > 1 and not args.headless:
@@ -115,14 +122,18 @@ def main(argv=None):
     try:
         if args.local_server:
             from .live import start_local_server
-            if args.local_server == "yamnet":
+            if args.local_server in ("yamnet", "device"):
                 from .bench.local import preload_tensorflow
                 preload_tensorflow()  # before Qt Multimedia opens devices (see bench/local.py)
             try:
-                local = start_local_server(args.local_server, triggers)
+                local = start_local_server(args.local_server, triggers, models=args.models, face_python=args.face_python)
             except ImportError as exc:
                 parser.exit(2, f"cannot start the {args.local_server} server: {exc}\n"
                             "Install requirements-dev.txt (YAMNet also needs server/requirements-yamnet.txt).\n")
+            except (OSError, RuntimeError, ValueError) as exc:
+                if args.local_server != "device":
+                    raise
+                parser.exit(2, f"cannot start the device server: {exc}\n")
             print(f"[encore] built-in session server: {local.model_name}, {local.config.name}", flush=True)
         if args.demo:
             from .session.fake_server import FakeServer

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
+REACTIONS = ("laughter", "scream", "gasp", "cheering", "applause")  # the contract's reaction types
 MIC_CLOCK_CONTENT_ID = "mic-clock"
 MIC_CLOCK_TITLE = "Microphone test - time since Start (no content player)"
 
@@ -57,8 +58,8 @@ def parse_triggers(items: list[str] | None) -> dict[str, float]:
     out: dict[str, float] = {}
     for item in items or []:
         name, sep, value = item.partition("=")
-        if not sep or name not in ("laughter", "scream", "gasp"):
-            raise ValueError(f"--trigger {item!r}: use laughter=, scream= or gasp= with a level 0..1")
+        if not sep or name not in REACTIONS:
+            raise ValueError(f"--trigger {item!r}: use {'=, '.join(REACTIONS[:-1])}= or {REACTIONS[-1]}= with a level 0..1")
         level = float(value)
         if not 0.0 < level <= 1.0:
             raise ValueError(f"--trigger {item!r}: the level must be in (0, 1]")
@@ -66,11 +67,17 @@ def parse_triggers(items: list[str] | None) -> dict[str, float]:
     return out
 
 
-def start_local_server(model_name: str, overrides: dict[str, float]):
-    """Start the bench's built-in session server; returns it (``.url``, ``.stop()``)."""
+def start_local_server(model_name: str, overrides: dict[str, float], *, models=None, face_python=None):
+    """Start the bench's built-in session server; returns it (``.url``, ``.stop()``). ``device`` is the version of the
+    app that needs no server: its models come from the folder ``models``."""
     from .bench.local import LocalServer, default_triggers, import_server
 
     import_server()
+    if model_name == "device":
+        from encore_server.profiles import DEVICE
+
+        model, face = DEVICE.load(models, face_python=face_python)
+        return LocalServer(model, profile=DEVICE, face_model=face)
     from encore_server.models import load_model
 
     triggers = default_triggers() | overrides

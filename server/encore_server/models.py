@@ -2,6 +2,8 @@
 
 ``YamnetModel`` is the real one (R2). It needs TensorFlow (see
 server/requirements-yamnet.txt) and is loaded once per server process.
+``AstModel`` is the fine-tuned AST of the ``server`` profile (profiles.py). It
+runs in its own process and environment (ast_worker.py).
 ``LoudnessModel`` is a stand-in for working on the pipeline without
 TensorFlow: any loud sound counts as laughter. It is not a reaction model,
 and its name says so in every event's ``source.model``.
@@ -19,6 +21,7 @@ import os
 from pathlib import Path
 
 from .audio import rms_db
+from .worker import Worker
 
 SHORT_DIGEST = 16  # hex digits in a model name; the full 64 are logged at startup
 
@@ -53,6 +56,8 @@ YAMNET_CLASSES = {
     "laughter": ("Laughter", "Baby laughter", "Giggle", "Snicker", "Belly laugh", "Chuckle, chortle"),
     "scream": ("Screaming",),
     "gasp": ("Gasp",),
+    "cheering": ("Cheering",),
+    "applause": ("Applause", "Clapping"),
 }
 YAMNET_HANDLE = "https://tfhub.dev/google/yamnet/1"
 
@@ -71,7 +76,8 @@ class LoudnessModel:
 class YamnetModel:
     name = "google/yamnet/1"
 
-    def __init__(self, handle: str = YAMNET_HANDLE, cache_dir: str | Path | None = None) -> None:
+    def __init__(self, handle: str = YAMNET_HANDLE, cache_dir: str | Path | None = None, name: str | None = None) -> None:
+        """``name``: what events call it, when it is not the published YAMNet."""
         if cache_dir is not None:
             os.environ.setdefault("TFHUB_CACHE_DIR", str(cache_dir))
         os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")  # CPU host
@@ -82,7 +88,7 @@ class YamnetModel:
         self._np = np
         path = hub.resolve(handle)  # the local SavedModel directory; downloads it on first use
         self.sha256 = sha256_tree(path)
-        self.name = tagged(type(self).name, self.sha256)
+        self.name = tagged(name or type(self).name, self.sha256)
         self._model = hub.load(path)
         with open(self._model.class_map_path().numpy().decode(), newline="") as f:
             labels = [row["display_name"] for row in csv.DictReader(f)]
@@ -105,6 +111,18 @@ class YamnetModel:
 
     def __call__(self, pcm: bytes) -> dict[str, float]:
         return self.from_class_scores(self.class_scores(pcm))
+
+
+class AstModel(Worker):
+    """The fine-tuned AST (``weights``: the published model's folder, ``adapter``: ast-lora.safetensors)."""
+
+    def __init__(self, python, weights, adapter, device: str = "auto") -> None:
+        self.sha256 = sha256_file(adapter)
+        self.name = tagged("ast-lora", self.sha256)
+        super().__init__(python, "ast_worker.py", weights, adapter, device, what="AST")
+
+    def __call__(self, pcm: bytes) -> dict[str, float]:
+        return self.ask(pcm)
 
 
 def load_model(name: str, *, yamnet_path: str | None = None):

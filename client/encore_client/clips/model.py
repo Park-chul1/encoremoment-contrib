@@ -87,7 +87,7 @@ def gap_detail(gaps, limit: int = 10) -> str:
 @dataclass
 class Clip:
     clip_id: str
-    event_type: str            # laughter / scream / gasp
+    event_type: str            # laughter / scream / gasp / cheering / applause
     timecode: str              # Content timecode (e.g. "00:42:13")
     intensity: float
     status: ClipStatus

@@ -1,0 +1,5 @@
+# The face models of --profile server, in their own environment for --face-python. The versions they were measured
+# with. onnxruntime-gpu==1.20.1 in place of onnxruntime runs ConvNeXt on the GPU.
+onnxruntime==1.20.1
+opencv-contrib-python-headless==4.11.0.86
+numpy==1.26.4

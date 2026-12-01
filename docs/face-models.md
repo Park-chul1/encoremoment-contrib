@@ -9,21 +9,20 @@ Two notebooks train and test what the app's camera could add to the sound:
 | Scores from | ConvNeXt-Tiny on 112 px face crops, every layer trained | a network of 1,858 weights on the Landmarker's numbers |
 | File to keep | `models/convnext.onnx` (about 110 MB) | `models/mediapipe-head.json` (a few dozen KB) |
 
-Status: the code and notebooks are ready, **no results yet**. Nothing in the server or the app uses these models; that
-needs the team's agreement (the decisions of 2026-11-26 keep the present models) and a change of its own.
+Status: run on 2026-11-30 (results below). Since 2026-12-01 both are in the app, each in its version, with lower levels
+than the report's ([the two versions](app-versions.md)).
 
 ## What the models are for
 
-The app sends one 320x180 frame with each 0.5 s of sound. Today the server reads one number from it, MediaPipe's smile
+The app sends one 320x180 frame with each 0.5 s of sound. Without a profile the server reads one number from it, MediaPipe's smile
 (the mean of both mouth corners, the strongest of up to four faces). A smile of 0.20 lets weaker laughter (0.10) open an
 event. The server waits at most 80 ms for the face after the sound is ready (`FACE_GRACE_S`). A face only supports a
 sound; it never changes which reaction it is.
 
 Both models give two scores per face:
 
-- `laugh`: smiling or laughing. It could replace today's smile.
-- `startled`: surprised or scared. A still picture cannot tell a gasp from a scream, so it is one score. The server reads
-  nothing like it today; using it would be a later change to the server.
+- `laugh`: smiling or laughing. It takes the place of MediaPipe's smile.
+- `startled`: surprised or scared. A still picture cannot tell a gasp from a scream, so it is one score.
 
 They describe what a face shows, not what the person feels.
 
@@ -80,11 +79,31 @@ faces (against the 80 ms) and on the GPU.
 today's smile at its own level (McNemar p < .05), with no more false opens on the other clips. `startled` has no bar: there is
 nothing today to compare it with (the report's stand-in is made from wide eyes, raised brows and an open mouth).
 
+## Results (2026-11-30)
+
+Laugh clips found of 64 (8 held-out actors) and false opens of 576 other clips, each at its own level:
+
+| | Level | near | middle | far | dim | False opens, near | AP near / middle / far / dim |
+|---|---|---|---|---|---|---|---|
+| MediaPipe's smile (`today`) | 0.76 | 39 | 40 | 0 | 30 | 50 | .544 / .512 / .099 / .509 |
+| ConvNeXt | 0.96 | 41 | 46 | 44 | 45 | 20 | .682 / .781 / .725 / .706 |
+| Network on MediaPipe | 0.985 | 29 | 27 | 0 | 19 | 12 | .647 / .647 / .099 / .627 |
+| MediaPipe's smile (`today at 0.20`) | 0.20 | 62 | 57 | 0 | 56 | 245 | as `today` |
+
+- **Neither passes the bar.** ConvNeXt finds 41 against 39 (p = .75) with 20 false opens against 50. The network finds
+  fewer, 29 against 39 (p = .002), with 12 against 50.
+- **ConvNeXt ranks better everywhere and works far away**, where MediaPipe finds a face in 1 % of the frames and YuNet in
+  all. On pictures (faces of 16 to 90 px) it finds 59 % of the CelebA smiles, MediaPipe's smile 16 %.
+- **The levels of the report are strict** (0.96, 0.985): neutral faces of a few actors decide them. The app uses lower ones,
+  since a face only supports a sound.
+- `startled`: AP near .626 (ConvNeXt), .519 (network), .367 (the stand-in).
+- Time on two CPU threads: YuNet 4 ms, ConvNeXt 20 ms for one face and 67 ms for four, within the 80 ms. On a T4 10 ms.
+
 ## Limits
 
 - The people are acted (RAVDESS) or photographed (FER, CelebA), not an audience watching something. Dark rooms and
   distance are made from bright, close pictures.
-- Face and sound together are not tested. Whether a better face score finds more laughter in the server needs the server.
+- Face and sound together are not tested.
 - `laugh` is also a smile without a sound; that is why it only supports the sound.
 - The 64 laugh clips of 8 actors are not independent of each other; the test treats them as if they were.
 - A clip's frames all have the clip's label, also those where the actor's face is at rest.

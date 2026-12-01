@@ -30,7 +30,6 @@ from websockets.asyncio.server import serve, unix_serve
 from websockets.exceptions import ConnectionClosed
 
 from .detector import DetectorConfig, Frame
-from .fusion import TabRules
 from .history import HistoryUnavailable, OutboxUnavailable, PostgresHistory, SessionArchive
 from .session import IDLE_S, ServerSession
 from .stream import messages_with_idle
@@ -50,8 +49,7 @@ class EncoreServer:
         *,
         history: PostgresHistory | None = None,
         face_model=None,
-        smile_threshold: float = TabRules.smile,
-        quiet_ms: int = TabRules.quiet_ms,
+        rules=None,
         say: Callable[[str], None] = lambda line: None,
         idle_s: float = IDLE_S,
         lease_s: float = LEASE_S,
@@ -61,8 +59,7 @@ class EncoreServer:
         It is called on a worker thread."""
         self.archive = SessionArchive(history, say) if history is not None else None
         self.face_model = face_model
-        self.smile_threshold = smile_threshold
-        self.quiet_ms = quiet_ms
+        self.rules = rules  # reaction -> TabRules, for ServerSession
         self.model = model
         self.config = config or DetectorConfig()
         self.say = say
@@ -122,8 +119,9 @@ class EncoreServer:
     async def check_path(self, connection, request):
         path = urlsplit(request.path).path
         if path in ("/readyz", "/livez"):
-            if self.face_model is not None and not getattr(self.face_model, "ready", True):
-                return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "Face worker unavailable\n")
+            for what, worker in (("Face", self.face_model), ("Sound", self.model)):
+                if not getattr(worker, "ready", True):
+                    return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, f"{what} worker unavailable\n")
             if path == "/readyz" and self.archive is not None:
                 try:
                     await self.archive.check()
@@ -166,7 +164,7 @@ class EncoreServer:
             session = self.sessions[sid] = ServerSession(sid, self.model, self.config, idle_s=self.idle_s,
                                                          on_frame=watch, face_model=self.face_model,
                                                          event_prefix=f"evt-{uuid4().hex}" if self.archive else "evt",
-                                                         smile_threshold=self.smile_threshold, quiet_ms=self.quiet_ms)
+                                                         rules=self.rules)
             self._locks[sid] = asyncio.Lock()
         windows = 0
         lock = self._locks[sid]
@@ -198,7 +196,7 @@ class EncoreServer:
                             windows += 1
                             if windows == 1 or windows % 10 == 0:
                                 self.say(f"{sid}: window {windows} laughter={msg['laughter']:.3f} "
-                                         f"smile={msg['smile']} faces={msg['faces_seen']}/{msg['face_frames']}")
+                                         f"faces {msg['faces']} seen={msg['faces_seen']}/{msg['face_frames']}")
                         self._report(sid, msg)
                         await ws.send(json.dumps(msg, ensure_ascii=False))
         except OutboxUnavailable:

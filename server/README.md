@@ -1,6 +1,6 @@
 # Session server
 
-The server side of a viewing session (EM-3, EM-11, EM-12). It speaks encore.v1 over one WebSocket per session, finds audience reactions in the PC's microphone audio with YAMNet, and streams the reaction events back to the PC.
+The server side of a viewing session (EM-3, EM-11, EM-12). It speaks encore.v1 over one WebSocket per session, finds audience reactions in the PC's microphone audio, and streams the reaction events back to the PC.
 
 ```text
 PC ──control_update / playback_anchor (text)──▶ ServerSession ──control_ack──▶ PC
@@ -24,6 +24,8 @@ PYTHONPATH=server .venv-server/bin/python -m encore_server --model yamnet
 ```
 
 The first start downloads YAMNet from TensorFlow Hub (set `TFHUB_CACHE_DIR` to keep it). TensorFlow runs on the CPU; one window takes a few milliseconds.
+
+This runs the published YAMNet. The two versions of the app with fine-tuned models (`--profile server` with AST and ConvNeXt on a GPU host, `--profile device` with YAMNet and MediaPipe), their levels and how to run them are in [The two versions of the app](../docs/app-versions.md).
 
 Without TensorFlow, `--model loudness` runs the same pipeline with a stand-in that calls any loud sound laughter. Every event it makes says `source.model: loudness-standin`, so its output cannot be mistaken for the real model's. The development requirements (`requirements-dev.txt`) include everything except TensorFlow, so the tests and the stand-in run in the shared `.venv`:
 
@@ -76,16 +78,17 @@ To run the database integration test, point `ENCORE_TEST_DATABASE_URL` at a dedi
 | Session state | `session.py` | Mirrors the PC's state with the contract's own receiver (`SessionView`), so sensor generations, anchors and audio admission follow exactly the rules the PC applies. Every control gets a `control_ack`: `applied`, `duplicate` (a retried idempotency key) or `rejected` with the receiver's reason. Invalid messages are counted and not answered. |
 | Audio admission | `session.py` | Audio is analysed only while the microphone is on, in its current generation (R8). Retried chunks are ignored, and old-generation chunks still in flight after the microphone is turned off are never analysed. |
 | Windows | `audio.py` | 0.5 s chunks become 0.975 s windows every 0.48 s (one YAMNet frame each). A missing chunk, a time jump or a new generation starts a fresh run, so no window spans missing audio. |
-| Model | `models.py` | YAMNet's AudioSet classes, combined per reaction: laughter = Laughter, Baby laughter, Giggle, Snicker, Belly laugh, Chuckle/chortle; scream = Screaming; gasp = Gasp. |
+| Model | `models.py` | YAMNet's AudioSet classes, combined per reaction: laughter = Laughter, Baby laughter, Giggle, Snicker, Belly laugh, Chuckle/chortle; scream = Screaming; gasp = Gasp; cheering = Cheering; applause = Applause, Clapping. `--profile server` runs the fine-tuned AST instead, in a process and environment of its own ([ast_worker.py](encore_server/ast_worker.py), [worker.py](encore_server/worker.py)). |
+| Profiles | [profiles.py](encore_server/profiles.py) | The two versions: their models with pinned digests, the levels of all five reactions, the face rules. |
 | Intensity | `audio.py` | Loudness above the room's quiet level (10th percentile of the last minute), 0 to 1 over 40 dB (R3). |
-| Face frames | [vision.py](encore_server/vision.py) | Runs Face Landmarker in its model environment and returns a smile score for each analysed frame. |
-| Rolling fusion | [fusion.py](encore_server/fusion.py) | Combines audio and face observations from the last five seconds for laughter detection. The [tab demo](../client/tab-demo/README.md) describes the thresholds and capture timing. |
+| Face frames | [vision.py](encore_server/vision.py) | Runs the face model in its own environment ([face_worker.py](encore_server/face_worker.py)) and returns the scores of the strongest face in each analysed frame: `laugh`, and with a profile `startled`. |
+| Rolling fusion | [fusion.py](encore_server/fusion.py) | Combines audio and face observations from the last five seconds: for laughter, or with a profile for every reaction with its own levels and face score. The [tab demo](../client/tab-demo/README.md) describes the thresholds and capture timing. |
 | Audio-only detector | `detector.py` | OPEN when a reaction's score reaches its trigger (`detector-v3`: laughter 0.25, scream 0.2, gasp 0.3), UPDATE when it fires again at least 2 s after the last trigger, FINAL after 1.5 s below 60 % of the trigger. Turning the microphone off, the PC ending the session, or 2 s without audio closes open events. |
 | Playback | `session.py` | Each event's capture times are mapped to content timecode through the PC's playback anchors (R3). Without an anchor at or before the event, playback stays `pending`; it is never guessed. If the content or seek epoch changed before the event ended, the end timecode is `null`. |
 
 Every event carries `source.model`, `source.config` (including the window and thresholds for fused laughter) and the `aec` status of the audio it came from, so results from different models or settings can be told apart.
 
-`source.model` also names the exact weights. A model loaded from files ends in its SHA-256, shortened to 16 hex digits: `google/yamnet/1@sha256:c59c5744e1b92942` for the TF-Hub YAMNet, and `+mediapipe-face@sha256:…` on face-assisted laughter. At startup the server logs the full digests. To check one by hand, run this inside the SavedModel directory (for the face task, run `sha256sum face_landmarker.task`):
+`source.model` also names the exact weights. A model loaded from files ends in its SHA-256, shortened to 16 hex digits: `google/yamnet/1@sha256:c59c5744e1b92942` for the TF-Hub YAMNet, and `+mediapipe-face@sha256:…` on face-assisted laughter. The fine-tuned models are `ast-lora`, `yamnet-finetuned`, `convnext-face` and `mediapipe-network`. At startup the server logs the full digests. To check one by hand, run this inside the SavedModel directory (for the face task, run `sha256sum face_landmarker.task`):
 
 ```sh
 find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
@@ -106,4 +109,5 @@ find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
 - `test_detector.py`: windows, room baseline and the OPEN/UPDATE/FINAL detector.
 - `test_server_session.py`: acknowledgements, audio admission, playback mapping, replay, and that the PC's receiver accepts everything the server sends.
 - `test_server_end_to_end.py`: the real client (`Session`, `WavMicrophone`) against the real server on a local port.
+- `test_profiles.py`, `test_model_workers.py`: the two versions and their model processes, without the models' packages.
 - `test_yamnet_model.py`: the real YAMNet adapter. It is skipped unless TensorFlow Hub is installed, and it downloads the model the first time.

@@ -1,5 +1,5 @@
 import unittest
-from encore_server.fusion import RollingFusion, TabRules, visual_for_hop
+from encore_server.fusion import RollingFusion, TabRules, faces_for_hop
 
 
 class RollingTests(unittest.TestCase):
@@ -24,9 +24,11 @@ class RollingTests(unittest.TestCase):
         self.assertAlmostEqual(self.f.total, .48)
 
     def test_disjoint_face_bins_and_separate_signals(self):
-        faces = [(0,.1),(100,.8),(470,.2),(480,1)]
-        self.assertEqual(visual_for_hop(faces, 240), .2)
-        self.assertEqual(visual_for_hop(faces, 720), 1)
+        faces = [(t, {"laugh": x, "startled": 1 - x}) for t, x in [(0, .1), (100, .8), (470, .2), (480, 1)]]
+        self.assertEqual(faces_for_hop(faces, 240), {"laugh": .2, "startled": .8})
+        self.assertEqual(faces_for_hop(faces, 720), {"laugh": 1, "startled": 0})
+        self.assertEqual(faces_for_hop([(0, None), *faces[1:]], 240)["laugh"], .5)  # a frame without a face is no score
+        self.assertIsNone(faces_for_hop([(0, None)], 240))
         for i in range(20):
             self.assertFalse(self.f.push(i*480, .19 if i % 2 else 0, None if i % 2 else 1))
 

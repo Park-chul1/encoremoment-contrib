@@ -188,7 +188,7 @@
           "additionalProperties": false,
           "required": ["type", "confidence"],
           "properties": {
-            "type": { "enum": ["laughter", "scream", "gasp"] },
+            "type": { "enum": ["laughter", "scream", "gasp", "cheering", "applause"] },
             "confidence": { "$ref": "#/$defs/unit" }
           }
         },
