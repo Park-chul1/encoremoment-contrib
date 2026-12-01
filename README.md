@@ -172,6 +172,10 @@ The server uses YAMNet, the team's 2026-11-05 decision recorded in the contract 
 
 ## 🤝 Team Workflow
 
+[![Encore Moment’s one-week sprint from Jira planning through GitHub review, with the team's Slack channels, developer workstations and Tailscale access to AWS EC2.](docs/images/team-workflow.webp)](docs/images/team-workflow.webp)
+
+We track sprint work in Jira and discuss blockers in Slack. Each feature branch goes through a GitHub pull request. The diagram follows the event contract from its Jira ticket to the merged change and shows how developers reach the shared EC2 host. [Event contract PR #1](https://github.com/SWE-encore/encoremoment/pull/1) · [EC2 setup PR #6](https://github.com/SWE-encore/encoremoment/pull/6) · [Team access guide](deploy/models/TEAM_ACCESS.md)
+
 **Use main as the shared baseline, short-lived feature branches for work, and main as the PR base.**
 Do not create a branch for every file edit. A reviewable task can contain multiple commits, with review fixes added to the same branch.
 Official documents and READMEs are written in English. Team discussions, PR descriptions, and review comments are written in Korean.
