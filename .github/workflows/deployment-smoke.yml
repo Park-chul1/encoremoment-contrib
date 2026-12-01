@@ -30,7 +30,7 @@ jobs:
       - name: Check startup and readiness probes on the rendered Kubernetes configurations
         run: |
           set -euo pipefail
-          for config in deploy/k8s deploy/k8s-history; do
+          for config in deploy/k8s deploy/k8s-history deploy/k8s-v1 deploy/k8s-v1-history; do
             kubectl kustomize "$config" | ruby -ryaml -e '
               resources = YAML.load_stream(STDIN.read)
               deployment = resources.find { |r| r["kind"] == "Deployment" && r.dig("metadata", "name") == "encore-server" }
@@ -39,6 +39,14 @@ jobs:
                 abort "#{probe} must use #{path}" unless server.dig(probe, "httpGet", "path") == path
               end'
           done
+      - name: Render the V1 GPU service with PostgreSQL history
+        env:
+          ENCORE_MODEL_BUNDLE: ./models
+          ENCORE_TEST_DB_PASSWORD: config-render-only
+        run: |
+          docker compose -f deploy/compose.yaml -f deploy/compose.v1.yaml -f deploy/compose.history.yaml config --format json |
+            jq -e '.services.server | .build.target == "v1" and .environment.ENCORE_MODEL == "server" and
+                .environment.ENCORE_HISTORY == "1" and .deploy.resources.reservations.devices[0].count == 1'
       - name: Build the fixture, retry a reaction, and read it after restart
         shell: bash
         run: |

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from .clock import monotonic_ms
 from .live import send_mic_clock_on_start
+from .platform_support import default_event_db
 from .session.session import RECONNECT_DELAYS_MS, DeliveryLog, ScenarioDriver, Session, load_scenario
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,12 +57,16 @@ def main(argv=None):
     parser.add_argument("--server", default="ws://127.0.0.1:8765")
     parser.add_argument("--profile", choices=("v1",), help="prefer WebP and Opus for remote inference")
     parser.add_argument("--camera-codec", choices=("rgb", "jpeg", "webp"), help="preferred analysis image codec")
+    parser.add_argument("--webp-quality", type=int, choices=(75, 80, 87), default=87,
+                        help="WebP analysis image quality when negotiated (default: %(default)s)")
     parser.add_argument("--audio-codec", choices=("pcm", "opus"), help="preferred analysis audio codec")
     parser.add_argument("--session-id")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--no-player", action="store_true", help="UI/contract development without GStreamer")
     parser.add_argument("--clip-index", type=Path, help="local saved clip index")
-    parser.add_argument("--log")
+    parser.add_argument("--event-db", type=Path, default=default_event_db(), metavar="FILE",
+                        help="SQLite session history (default: %(default)s)")
+    parser.add_argument("--log", help="also append a detailed JSON Lines delivery trace to this file")
     parser.add_argument("--timeout", type=float, default=30,
                         help="headless run length in seconds; with --mic-wav, counted after the file ends")
     parser.add_argument("--sessions", type=int, default=1, metavar="N",
@@ -151,7 +156,8 @@ def main(argv=None):
         # one after End (R11).
         url = server.url if server else (local.url if local else args.server)
         mic_clock = args.no_player and scenario is None
-        maker = SessionMaker(url, args.log, live=scenario is None, mic_clock=mic_clock,
+        maker = SessionMaker(url, args.log, event_db=args.event_db, live=scenario is None, mic_clock=mic_clock,
+                             webp_quality=args.webp_quality,
                              camera_codec=args.camera_codec or ("webp" if args.profile else "rgb"),
                              audio_codec=args.audio_codec or ("opus" if args.profile else "pcm"))
         session = maker(scenario["session_id"] if scenario else args.session_id)

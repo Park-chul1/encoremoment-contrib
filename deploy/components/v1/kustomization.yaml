@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: encore-server
+      spec:
+        template:
+          spec:
+            containers:
+              - name: server
+                image: encoremoment-server:v1
+                env:
+                  - {name: ENCORE_MODEL, value: server}
+                  - name: ENCORE_MANIFEST_SHA256
+                    $patch: delete
+                  - name: ENCORE_PROFILE_RELEASE
+                    valueFrom:
+                      configMapKeyRef: {name: encore-v1-release, key: directory}
+                volumeMounts:
+                  - name: assets
+                    mountPath: /bundle
+                    subPathExpr: $(ENCORE_PROFILE_RELEASE)
+                    readOnly: true

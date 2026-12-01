@@ -18,7 +18,7 @@ from pathlib import Path
 import struct
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 # R10 clipping rule, in milliseconds.
 PRE_MS = 15_000  # P: context before the trigger
@@ -162,6 +162,9 @@ class SessionView:
     ignored: Counter = field(default_factory=Counter)
     rejected: Counter = field(default_factory=Counter)
 
+    # The client can journal revisions when they are applied, including buffered cursors.
+    on_event_applied: Callable[[int, dict], None] | None = field(default=None, repr=False, compare=False, kw_only=True)
+
     def camera_generation_at(self, capture_ms: int) -> int | None:
         """Camera consent at a timestamp on the PC capture clock."""
         for interval in reversed(self.camera_intervals):
@@ -260,23 +263,24 @@ class SessionView:
                 mic = self.sensors["microphone"]
                 if not mic.enabled or ev["generations"]["microphone"] != mic.generation:
                     raise ProtocolError("stale_microphone_generation")
-                self.events[ev["event_id"]] = ev
-                return
-            if ev["revision"] == old["revision"]:
-                self.ignored["duplicate_revision"] += 1
-                return
-            if ev["revision"] < old["revision"]:
-                self.ignored["stale_revision"] += 1
-                return
-            if old["phase"] == "FINAL":
-                raise ProtocolError("update_after_final")
-            for path in IMMUTABLE_EVENT_FIELDS:
-                if _dig(ev, path) != _dig(old, path):
-                    raise ProtocolError("immutable_field_changed")
-            old_t, new_t = old["capture"]["triggers_ms"], ev["capture"]["triggers_ms"]
-            if new_t[: len(old_t)] != old_t:
-                raise ProtocolError("triggers_rewritten")
+            else:
+                if ev["revision"] == old["revision"]:
+                    self.ignored["duplicate_revision"] += 1
+                    return
+                if ev["revision"] < old["revision"]:
+                    self.ignored["stale_revision"] += 1
+                    return
+                if old["phase"] == "FINAL":
+                    raise ProtocolError("update_after_final")
+                for path in IMMUTABLE_EVENT_FIELDS:
+                    if _dig(ev, path) != _dig(old, path):
+                        raise ProtocolError("immutable_field_changed")
+                old_t, new_t = old["capture"]["triggers_ms"], ev["capture"]["triggers_ms"]
+                if new_t[: len(old_t)] != old_t:
+                    raise ProtocolError("triggers_rewritten")
             self.events[ev["event_id"]] = ev
+            if self.on_event_applied is not None:
+                self.on_event_applied(self.next_cursor, ev)
         except ProtocolError as exc:
             self.rejected[str(exc)] += 1
 

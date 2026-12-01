@@ -123,7 +123,7 @@ Change the schema, a sample and the reference receiver in the same pull request,
 
 During WebSocket upgrade the server advertises `X-Encore-Face-Codec: jpeg`,
 `X-Encore-Face-WebP: 1` and `X-Encore-Audio-Opus: 1` independently when available.
-The desktop can request WebP Q87 with JPEG Q85 and RGB fallbacks, and Opus with PCM fallback.
+The desktop requests WebP Q87 by default with the V1 profile. For lower-bandwidth links, the client accepts `--webp-quality 80` or `--webp-quality 75`. The JPEG Q85 and RGB fallbacks and the independent Opus/PCM negotiation use the same wire formats at every quality.
 Raw RGB has the form `EMV1 | u32 generation | u64 capture_ms | RGB24 | audio`; EMJ1 and EMW1
 insert a u32 byte count before one JPEG or WebP image. All images decode to 320 × 180 × 3.
 

@@ -1,0 +1,22 @@
+services:
+  server:
+    image: ${ENCORE_V1_IMAGE:-encoremoment-server:v1}
+    build:
+      target: v1
+    environment:
+      ENCORE_MODEL: server
+      ENCORE_REQUIRE_GPU: "1"
+    volumes:
+      - type: bind
+        source: ${ENCORE_MODEL_BUNDLE:?set the path to the assembled server model folder}
+        target: /bundle
+        read_only: true
+        bind:
+          create_host_path: false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

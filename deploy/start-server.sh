@@ -6,6 +6,13 @@ case "${ENCORE_MODEL:-loudness}" in
     loudness)
         set -- "$@" --model loudness
         ;;
+    server)
+        # Loading the AST runs one real window on this device before opening the socket.
+        device=auto
+        if [ "${ENCORE_REQUIRE_GPU:-0}" = 1 ]; then device=cuda:0; fi
+        set -- "$@" --profile server --models "${ENCORE_BUNDLE_DIR:-/bundle}" \
+            --ast-python /opt/ast/bin/python --ast-device "$device" --face-python /opt/face/bin/python
+        ;;
     yamnet)
         cd "${ENCORE_BUNDLE_DIR:-/bundle}"
         : "${ENCORE_MANIFEST_SHA256:?supply the trusted SHA-256 of reports/model-sha256.txt}"
@@ -27,8 +34,8 @@ case "${ENCORE_MODEL:-loudness}" in
     *) echo "Unknown ENCORE_MODEL" >&2; exit 2 ;;
 esac
 
-if [ "${ENCORE_REQUIRE_GPU:-0}" = 1 ]; then
-    test "${ENCORE_MODEL:-loudness}" = yamnet || { echo "GPU smoke requires YAMNet" >&2; exit 2; }
+if [ "${ENCORE_REQUIRE_GPU:-0}" = 1 ] && [ "${ENCORE_MODEL:-loudness}" != server ]; then
+    test "${ENCORE_MODEL:-loudness}" = yamnet || { echo "GPU requires the yamnet or server model" >&2; exit 2; }
     export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
     python - <<'PY'
 import tensorflow as tf

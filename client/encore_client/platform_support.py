@@ -8,6 +8,7 @@ value) so tests can ask about another OS without patching ``sys.platform``.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sys
 
 
@@ -74,3 +75,14 @@ def screen_capture_unavailable_reason(platform: str | None = None, environ=None)
     if environ.get("XDG_SESSION_TYPE") == "wayland" or not environ.get("DISPLAY"):
         return "screen recording needs an X11 desktop session (not Wayland)"
     return None
+
+
+def default_event_db(platform: str | None = None) -> Path:
+    name = _name(platform)
+    if name == "win32":
+        state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
+    elif name == "darwin":
+        state = Path.home() / "Library" / "Application Support"
+    else:
+        state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    return Path(state) / "encore-client" / "sessions.sqlite3"

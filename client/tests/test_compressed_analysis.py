@@ -35,7 +35,8 @@ def test_independent_opus_chunks_preserve_sample_alignment():
 
 
 @pytest.mark.skipif(not (features.check("webp") and opus_available()), reason="requires WebP and libopus")
-def test_compressed_camera_audio_and_legacy_reconnect():
+@pytest.mark.parametrize("quality", [None, 80, 75])
+def test_compressed_camera_audio_and_legacy_reconnect(quality):
     received, colors = [], []
     server = ServerSession("wire-test", lambda _: {}, face_model=lambda rgb: colors.append(rgb) or {"laugh": .5, "startled": .2})
     class Link:
@@ -50,12 +51,17 @@ def test_compressed_camera_audio_and_legacy_reconnect():
                 server.on_text(data)
             return True
 
-    session = Session("ws://unused", server.session_id, clock=lambda: 1000, camera_codec="webp", audio_codec="opus")
+    options = {} if quality is None else {"webp_quality": quality}
+    session = Session("ws://unused", server.session_id, clock=lambda: 1000, camera_codec="webp", audio_codec="opus", **options)
     session._transport = link = Link()
     session._on_open()
+    expected_quality = 87 if quality is None else quality
+    assert any(row.get("codec") == f"webp-q{expected_quality}" for row in session.log.entries)
     session.set_sensor("microphone", True)
     session.set_sensor("camera", True)
-    pixels = bytes((120, 100, 80)) * (320 * 180)
+    pixels = bytes((120, 100, 80)) * (320 * 90) + np.random.default_rng(4).bytes(320 * 90 * 3)
+    expected_webp = io.BytesIO()
+    Image.frombytes("RGB", (320, 180), pixels).save(expected_webp, format="WEBP", quality=expected_quality, method=4)
     session.camera_frame = lambda start, end: (1, end - 1, pixels)
     offers = [
         (True, True, True, b"EMW1"),   # both upgrades
@@ -68,7 +74,9 @@ def test_compressed_camera_audio_and_legacy_reconnect():
         link.supports_face_webp, link.supports_face_jpeg, link.supports_audio_opus = webp, jpeg, opus
         assert session.send_audio(bytes(15360), 1000 + 480 * i)
         assert received[-1][:4] == magic
-        generation, _, _, data = unpack_pair(received[-1])
+        generation, _, image_bytes, data = unpack_pair(received[-1])
+        if magic == b"EMW1":
+            assert image_bytes == expected_webp.getvalue()
         assert generation == 1
         assert data.startswith(b"EMO1") == opus
         assert len(decode_audio_frame(data)[1]) == 15360
