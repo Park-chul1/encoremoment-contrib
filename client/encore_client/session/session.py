@@ -40,6 +40,7 @@ instead of staying open. ``end()`` closes at once, for shutdown.
 
 from __future__ import annotations
 
+import io
 import json
 import queue
 import re
@@ -55,7 +56,7 @@ from typing import Any, Callable, Protocol
 
 from ..clock import monotonic_ms
 from . import ws
-from .contract import AUDIO_MAX_SAMPLES, PC_TO_SERVER, SessionView, encode_audio_frame
+from .contract import AUDIO_MAX_SAMPLES, PC_TO_SERVER, SessionView, encode_audio_frame, opus_available
 
 STREAM_PATH = "/v1/sessions/{session_id}/stream"
 SENSORS = ("camera", "microphone", "aec")
@@ -151,9 +152,21 @@ class WsTransport:
 
     def _discard_media(self, *, camera_only: bool = False) -> None:
         keep = deque(packet for packet in self._out if isinstance(packet, str)
-                     or (camera_only and not packet.startswith(b"EMV1")))
+                     or (camera_only and not packet.startswith((b"EMV1", b"EMJ1", b"EMW1"))))
         self._dropped += len(self._out) - len(keep)
         self._out = keep
+
+    @property
+    def supports_face_webp(self) -> bool:
+        return self._ws is not None and self._ws.supports_face_webp
+
+    @property
+    def supports_audio_opus(self) -> bool:
+        return self._ws is not None and self._ws.supports_audio_opus
+
+    @property
+    def supports_face_jpeg(self) -> bool:
+        return self._ws is not None and self._ws.supports_face_jpeg
 
     @property
     def media_pending(self) -> bool:
@@ -301,6 +314,8 @@ class Session:
         log: DeliveryLog | None = None,
         clock: Callable[[], int] = monotonic_ms,
         microphone_on_start: bool = False,
+        camera_codec: str = "rgb",
+        audio_codec: str = "pcm",
         reconnect_delays_ms: tuple[int, ...] | None = None,
     ) -> None:
         """``microphone_on_start``: Start turns the microphone on (R11
@@ -313,6 +328,14 @@ class Session:
         need: a fake server replays its script from the start.
         """
         self.session_id = session_id or new_session_id()
+        self.camera_codec = camera_codec
+        self.audio_codec = audio_codec
+        self._camera_formats = set()
+        if camera_codec != "rgb":
+            from PIL import features
+            self._camera_formats = {codec for codec, feature in (("webp", "webp"), ("jpeg", "jpg"))
+                                    if features.check(feature)}
+        self._can_encode_opus = audio_codec == "opus" and opus_available()
         if not _SESSION_ID.match(self.session_id):
             raise ValueError(f"session_id must match {_SESSION_ID.pattern}: {self.session_id!r}")
         self.url = stream_url(server, self.session_id)
@@ -505,6 +528,13 @@ class Session:
         }
         return self.send_audio_frame(header, pcm)
 
+    def _camera_encoding(self):
+        if self.camera_codec == "webp" and "webp" in self._camera_formats and getattr(self._transport, "supports_face_webp", False):
+            return "webp"
+        if "jpeg" in self._camera_formats and getattr(self._transport, "supports_face_jpeg", False):
+            return "jpeg"
+        return "rgb"
+
     def send_audio_frame(self, header: dict[str, Any], pcm: bytes) -> bool:
         """Send a ready-made audio_chunk header with its samples.
 
@@ -517,8 +547,15 @@ class Session:
         mic = self.view.sensors["microphone"]
         if not mic.enabled or header.get("generation") != mic.generation:
             return False
-        frame = encode_audio_frame(header, pcm)
+        use_opus = (self.state is Conn.CONNECTED and self._can_encode_opus
+                    and getattr(self._transport, "supports_audio_opus", False))
+        frame = encode_audio_frame(header, pcm, opus=use_opus)
+        audio_size = len(pcm)
+        if use_opus:
+            header_bytes, = struct.unpack_from("!I", frame, 4)
+            audio_size = len(frame) - 8 - header_bytes
         camera = self.view.sensors["camera"]
+        image_bytes = 0
         paired = None
         if self.state is Conn.CONNECTED and camera.enabled and self.camera_frame is not None:
             start_ms = header["capture_ms"]
@@ -532,8 +569,29 @@ class Session:
                         and (self.state_since_ms is None or image_ms >= self.state_since_ms)
                         and (self._last_camera_frame is None or (generation, image_ms) > self._last_camera_frame)
                         and len(rgb) == 320 * 180 * 3):
-                    frame = b"EMV1" + struct.pack("!IQ", generation, image_ms) + rgb + frame
-                    paired = (generation, image_ms)
+                    prefix = struct.pack("!IQ", generation, image_ms)
+                    codec = self._camera_encoding()
+                    if codec != "rgb":
+                        from PIL import Image
+                        encoded = io.BytesIO()
+                        try:
+                            pixels = Image.frombytes("RGB", (320, 180), rgb)
+                            if codec == "webp":
+                                pixels.save(encoded, format="WEBP", quality=87, method=4)
+                            else:
+                                pixels.save(encoded, format="JPEG", quality=85, subsampling=2)
+                        except OSError as exc:
+                            self.log.write("camera_encode_error", reason=str(exc))
+                        else:
+                            image = encoded.getvalue()
+                            image_bytes = len(image)
+                            magic = b"EMW1" if codec == "webp" else b"EMJ1"
+                            frame = magic + prefix + struct.pack("!I", image_bytes) + image + frame
+                    else:
+                        image_bytes = len(rgb)
+                        frame = b"EMV1" + prefix + rgb + frame
+                    if image_bytes:
+                        paired = (generation, image_ms)
         ok = self.state is Conn.CONNECTED and self._transport is not None
         ok = ok and self._transport.send(frame)
         if ok:
@@ -541,7 +599,8 @@ class Session:
                 self._last_camera_frame = paired
             self.view.receive("pc->server", header)
             self.audio_sent += 1
-            self.log.write("out", msg=header)
+            self.log.write("out", msg=header, media_bytes=audio_size + image_bytes, wire_bytes=len(frame),
+                           image_sent=paired is not None)
         else:
             self.audio_dropped += 1
         return ok
@@ -685,6 +744,12 @@ class Session:
         self._set_state(Conn.CONNECTED)
         self.received_at_open = self.received
         self.log.write("open", reconnect=resumed)
+        if self.audio_codec == "opus":
+            supported = self._can_encode_opus and getattr(self._transport, "supports_audio_opus", False)
+            self.log.write("audio_codec", codec="opus-24k" if supported else "pcm")
+        if self.camera_codec != "rgb":
+            codec = {"webp": "webp-q87", "jpeg": "jpeg-q85", "rgb": "rgb"}[self._camera_encoding()]
+            self.log.write("camera_codec", codec=codec)
         if resumed:
             self.reconnects += 1
         self.attempt = 0

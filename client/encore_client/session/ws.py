@@ -89,6 +89,9 @@ class WebSocket:
         self.sock = sock
         self.mask = mask
         self.closed = False
+        self.supports_face_jpeg = False
+        self.supports_face_webp = False
+        self.supports_audio_opus = False
         self.close_code: int | None = None
         self.last_rx = time.monotonic()
         self._buf = bytearray(leftover)
@@ -281,7 +284,11 @@ def connect(url: str, timeout: float = 5.0, ssl_context: ssl.SSLContext | None =
     except BaseException:
         sock.close()
         raise
-    return WebSocket(sock, mask=True, leftover=rest)
+    connection = WebSocket(sock, mask=True, leftover=rest)
+    connection.supports_face_jpeg = headers.get("x-encore-face-codec") == "jpeg"
+    connection.supports_face_webp = headers.get("x-encore-face-webp") == "1"
+    connection.supports_audio_opus = headers.get("x-encore-audio-opus") == "1"
+    return connection
 
 
 def accept(

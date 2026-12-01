@@ -43,3 +43,4 @@ AUDIO_RATE = _contract.AUDIO_RATE
 AUDIO_MAX_SAMPLES = _contract.AUDIO_MAX_SAMPLES
 encode_audio_frame = _contract.encode_audio_frame
 decode_audio_frame = _contract.decode_audio_frame
+opus_available = _contract.opus_available

@@ -21,7 +21,7 @@ from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Mapping
 
-from .vision import MAGIC, unpack_pair
+from .vision import JPEG_MAGIC, MAGIC, WEBP_MAGIC, decode_face_image, unpack_pair
 from .audio import HOP_MS, AudioWindows, RoomBaseline, rms_db
 from .contract import PC_TO_SERVER, SessionView, decode_audio_frame, schema_errors
 from .detector import DetectorConfig, Frame, ReactionDetector
@@ -104,7 +104,8 @@ class ServerSession:
         """A binary audio frame from the PC. Runs the model on every complete window."""
         try:
             rgb = None
-            if data.startswith(MAGIC):
+            magic = data[:4]
+            if magic in (MAGIC, JPEG_MAGIC, WEBP_MAGIC):
                 camera_generation, image_ms, rgb, data = unpack_pair(data)
                 if camera_generation != self._camera_generation():
                     raise ValueError("stale camera")
@@ -127,7 +128,7 @@ class ServerSession:
         if rgb is not None and self.pending_face is None:
             chunk_end = header["capture_ms"] + header["samples"] * 1000 // header["sample_rate"]
             if header["capture_ms"] <= image_ms <= chunk_end + HOP_MS:
-                future = _FACE_POOL.submit(self._infer_face, rgb)
+                future = _FACE_POOL.submit(self._infer_face, rgb, magic)
                 self.pending_face = (image_ms, header["chunk"], future)
         self.audio_chunks += 1
         self._last_audio = self._clock()
@@ -208,8 +209,10 @@ class ServerSession:
                 out += self._commit(self.detector.close_all())
         return out
 
-    def _infer_face(self, rgb):
+    def _infer_face(self, rgb, magic):
         start = time.monotonic()
+        if magic != MAGIC:
+            rgb = decode_face_image(rgb, "JPEG" if magic == JPEG_MAGIC else "WEBP")
         result = self.face_model(rgb)
         if isinstance(result, (int, float)):
             result = {"laugh": float(result)}

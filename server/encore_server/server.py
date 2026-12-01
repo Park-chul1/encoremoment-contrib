@@ -29,6 +29,7 @@ from uuid import uuid4
 from websockets.asyncio.server import serve, unix_serve
 from websockets.exceptions import ConnectionClosed
 
+from .contract import opus_available
 from .detector import DetectorConfig, Frame
 from .history import HistoryUnavailable, OutboxUnavailable, PostgresHistory, SessionArchive
 from .session import IDLE_S, ServerSession
@@ -72,7 +73,7 @@ class EncoreServer:
         self._leases: dict[str, asyncio.Task] = {}  # dropped sessions waiting for their PC
 
     async def run(self, host: str, port: int, *, unix_socket: str | None = None) -> None:
-        options = dict(process_request=self.check_path, max_size=MAX_MESSAGE)
+        options = dict(process_request=self.check_path, process_response=self.advertise_codecs, max_size=MAX_MESSAGE)
         if unix_socket:
             listener = unix_serve(self.handler, unix_socket, **options)
             address = unix_socket
@@ -147,6 +148,20 @@ class EncoreServer:
         if PATH.match(path) is None:
             return connection.respond(HTTPStatus.NOT_FOUND, "Not found: use /v1/sessions/<session_id>/stream\n")
         return None
+
+    def advertise_codecs(self, connection, request, response):
+        if response.status_code == 101 and opus_available():
+            response.headers["X-Encore-Audio-Opus"] = "1"
+        if response.status_code == 101 and self.face_model is not None:
+            try:
+                from PIL import features
+            except ImportError:
+                return response
+            if features.check("webp"):
+                response.headers["X-Encore-Face-WebP"] = "1"
+            if features.check_codec("jpg"):
+                response.headers["X-Encore-Face-Codec"] = "jpeg"
+        return response
 
     async def handler(self, ws) -> None:
         url = urlsplit(ws.request.path)
@@ -262,7 +277,7 @@ def serve_in_thread(app: EncoreServer, host: str = "127.0.0.1", port: int = 0):
 
     async def main() -> None:
         async with serve(app.handler, host, port, process_request=app.check_path,
-                         max_size=MAX_MESSAGE) as server:
+                         process_response=app.advertise_codecs, max_size=MAX_MESSAGE) as server:
             if app.archive:
                 app.archive.start()
             box["server"] = server

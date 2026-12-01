@@ -18,7 +18,7 @@ FROM fixture AS inference
 USER root
 COPY server/requirements-yamnet.txt server/
 COPY deploy/models/requirements-face.txt deploy/models/
-RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 libportaudio2 \
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 libportaudio2 libopus0 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r server/requirements-yamnet.txt "tensorflow[and-cuda]==2.18.1" \
     && python -m venv /opt/face \

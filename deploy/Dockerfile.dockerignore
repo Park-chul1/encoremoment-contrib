@@ -2,6 +2,7 @@
 !contracts/
 !contracts/reference/
 !contracts/reference/encore_contract.py
+!contracts/reference/encore_opus.py
 !contracts/schema/
 !contracts/schema/messages.schema.json
 !contracts/samples/

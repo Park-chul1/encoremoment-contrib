@@ -161,10 +161,18 @@ its port.** On RunPod expose only TCP port 22 (SSH), no HTTP port, and reach the
 
    It prints the models with their digests and the levels. `nvidia-smi` should show the AST process;
    `--ast-device cuda:0` refuses to start without a GPU instead of using the CPU.
-4. On the PC, open the tunnel and connect the client as to any server:
+4. On the PC, open the tunnel and connect the desktop client with `--profile v1` to request WebP Q87 camera frames
+   and mono Opus at 24 kbps. Image and audio codecs fall back independently when a peer lacks support. The
+   unchanged client invocation uses RGB and PCM. On Linux install libopus0 on both ends for Opus.
 
    ```sh
    ssh -N -L 8765:127.0.0.1:8765 USER@HOST -p PORT
+   ```
+
+   With the tunnel running, start the client in a second terminal:
+
+   ```sh
+   PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --server ws://127.0.0.1:8765 --no-player --mic
    ```
 
 Stop the pod after use. Sessions live in the server's memory; clips stay on the PC. The Compose and Kubernetes

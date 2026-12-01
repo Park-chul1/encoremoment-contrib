@@ -1,19 +1,38 @@
-"""Paired demo media: EMV1, camera generation, image timestamp (both BE), RGB24, encore audio frame."""
+"""Paired RGB, JPEG or WebP samples on the desktop analysis stream."""
+import io
 import struct
 
 from .worker import Worker
 
 MAGIC = b"EMV1"
+JPEG_MAGIC = b"EMJ1"
+WEBP_MAGIC = b"EMW1"
 WIDTH, HEIGHT = 320, 180
 RGB_BYTES = WIDTH * HEIGHT * 3
 
 
 def unpack_pair(packet):
-    offset = 16 + RGB_BYTES
-    if len(packet) <= offset or packet[:4] != MAGIC:
+    start, size = 16, RGB_BYTES
+    if packet.startswith((JPEG_MAGIC, WEBP_MAGIC)) and len(packet) >= 20:
+        start = 20
+        size, = struct.unpack_from("!I", packet, 16)
+        if not 0 < size <= RGB_BYTES:
+            raise ValueError("invalid compressed image length")
+    elif not packet.startswith(MAGIC):
         raise ValueError("invalid paired media")
+    offset = start + size
+    if len(packet) <= offset:
+        raise ValueError("truncated paired media")
     generation, capture_ms = struct.unpack_from("!IQ", packet, 4)
-    return generation, capture_ms, packet[16:offset], packet[offset:]
+    return generation, capture_ms, packet[start:offset], packet[offset:]
+
+
+def decode_face_image(data, codec):
+    from PIL import Image
+    with Image.open(io.BytesIO(data), formats=(codec,)) as image:
+        if image.size != (WIDTH, HEIGHT) or image.mode != "RGB" or getattr(image, "n_frames", 1) != 1:
+            raise ValueError(f"expected a single 320x180 color {codec} frame")
+        return image.tobytes()
 
 
 class FaceWorker(Worker):

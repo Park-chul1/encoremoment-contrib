@@ -118,3 +118,17 @@ These choices are not spelled out in the specification. They are in the contract
 ## Changing the contract
 
 Change the schema, a sample and the reference receiver in the same pull request, and keep `python -m unittest discover -s contracts/tests` green. A change that breaks existing samples needs a new `schema` value (`encore.v2`).
+
+### Negotiated desktop analysis media
+
+During WebSocket upgrade the server advertises `X-Encore-Face-Codec: jpeg`,
+`X-Encore-Face-WebP: 1` and `X-Encore-Audio-Opus: 1` independently when available.
+The desktop can request WebP Q87 with JPEG Q85 and RGB fallbacks, and Opus with PCM fallback.
+Raw RGB has the form `EMV1 | u32 generation | u64 capture_ms | RGB24 | audio`; EMJ1 and EMW1
+insert a u32 byte count before one JPEG or WebP image. All images decode to 320 × 180 × 3.
+
+An EMO1 audio chunk starts with the four magic bytes, followed by the existing length-prefixed
+audio header, a u16 pre-skip in 16 kHz samples, then repeated u16 lengths and 20 ms mono Opus
+packets. Integers are big-endian. Each chunk initializes its own codec state. The receiver trims
+the pre-skip and padding, returning exactly the header's PCM16 sample count on the capture clock.
+An audio-only chunk uses the same format. Reconnect or a dropped chunk requires no previous packets.
