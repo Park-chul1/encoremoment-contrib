@@ -45,12 +45,12 @@ sequenceDiagram
 **기존 그림 바로 열기**
 [V1 서버형 PNG](v1.png) · [V2 온디바이스 PNG](v2.png) · [기존 배포 구성 PNG](deployment.png) · [세 그림이 들어 있는 draw.io 편집본](encore-moment.drawio)
 
-**기준일** 2026-12-01 · **코드 기준** 팀 `SWE-encore/encoremoment`의 `main@f9e24ca`와 작업 브랜치 `feat/client-event-log-and-profile-deploy@0374933`. V1과 V2의 런타임, RunPod 실증 경로, Compose·Kubernetes 배포 구성을 네 개의 Mermaid 블록으로 제공한다. PNG와 draw.io로 옮길 때도 같은 상자 경계와 화살표 방향을 쓴다.
+**기준일** 2026-12-01 · 팀 main에 [구현 PR #88](https://github.com/SWE-encore/encoremoment/pull/88)이 병합됐다. V1 RunPod 시험과 V2 로컬 실모델 시험 결과를 원본 설계도와 함께 수록했다.
 
 | 그림에 붙일 상태 | 의미와 적용 범위 |
 |---|---|
 | 팀 main | V1·V2 추론기, 팀의 Kaggle 학습 코드, V1 WebP·Opus 협상, PC의 WebM 생성, 서버의 선택형 PostgreSQL 이력, 기본 Compose·Kubernetes 구성 |
-| 작업 브랜치 | 클라이언트 SQLite 세션 로그, WebP Q80·Q75 선택, 파인튜닝 V1용 Docker 이미지 타깃과 Compose·Kubernetes 설정 |
+| 팀 main · PR #88 병합 | 클라이언트 SQLite 세션 로그, WebP Q80·Q75 선택, 파인튜닝 V1용 Docker 이미지 타깃과 Compose·Kubernetes 설정 |
 | RunPod 실증 | 팀 가중치를 올린 RunPod의 V1 서비스가 시작됐다. 사운드 워커는 GPU, 얼굴 워커는 CPU에서 동작했다. 상세 검증 결과는 4.1절을 따른다. |
 | 컨테이너 배포 구성 | Compose·Kubernetes 설정은 렌더링 검증을 마쳤다. 자체 V1 이미지 빌드와 Kubernetes 클러스터 롤아웃은 별도 검증 항목이다. |
 
@@ -67,7 +67,7 @@ flowchart TB
         ctl["세션 수신기 · 클립 구간 계산"]
         mux["GStreamer webmmux"]
         clip[("로컬 WebM · JSON 클립 목록")]
-        logdb[("SQLite · 세션 로그 · 작업 브랜치")]
+        logdb[("SQLite · 세션 로그")]
         cap -->|카메라 영상과 마이크 PCM| ring
         cap -->|분석용 이미지와 음성| enc
         ring -->|해당 시각의 미디어| mux
@@ -113,7 +113,7 @@ flowchart TB
             rx["세션 수신기"]
             export["GStreamer · 클립 내보내기"]
             files[("WebM · JSON 클립 목록")]
-            db[("SQLite · 세션 로그 · 작업 브랜치")]
+            db[("SQLite · 세션 로그")]
             cap --> ring
             ring -->|촬영 미디어| export
             rx -->|클립 구간| export
@@ -141,6 +141,19 @@ flowchart TB
     tf -.->|mediapipe-head.json| face
 ```
 
+### V2 실모델로 로컬 클립 저장 확인 · 2026-12-01
+
+Pavel의 Kaggle 노트북 3에서 `export/yamnet-head.tar.gz`, 노트북 6에서 `models/mediapipe-head.json`을 받았다. `server/tools/model_folder.py device`로 YAMNet SavedModel 전체, 공개 Face Landmarker, 팀 얼굴 분류기의 SHA-256을 대조했다. 세 값 모두 `DEVICE.files`와 일치했다. 두 모델은 로컬 CPU에서 실행했다.
+
+| 확인한 경로 | 실제 결과 |
+|---|---|
+| 앱의 `--local-server device` 시작 → 녹음된 웃음 입력 | 웃음 한 건이 OPEN → UPDATE → FINAL로 끝났다. 오디오 청크 24개를 전송했고 드롭은 0개였다. |
+| 10 fps 고정 얼굴(FEI)과 웃음 소리(Deeply) → 루프백 WebSocket → 로컬 디스크 | 분석 창 87개 모두에서 얼굴이 검출됐다. 오디오 드롭은 0개였고 PC SQLite에는 같은 이벤트의 세 리비전이 남았다. |
+| GStreamer 로컬 저장·재생 | 30초의 선택 구간에 누락이 없는 `ready` 클립 한 개를 저장했다. 편집 여유 구간을 포함한 WebM은 39.723초, 838,900 B였다. GStreamer로 VP8 영상과 Opus 음성을 모두 디코딩했다. |
+| 입력 프레임 간격과 플레이어 호환성 | 25 fps로 생성한 같은 고정 얼굴 입력에서는 30초 구간에 20 ms 공백이 150개 기록되어 `partial`이 됐다. 10 fps 결과를 FFmpeg로 검사하면 종료 코드는 0이지만 Opus 패킷 헤더 경고가 발생한다. 발표용 실카메라와 마이크로 프레임 간격·재생음을 확인하는 단계가 남았다. |
+
+이 결과는 재생 입력 한 건의 통합 시험이다. 군중 환경에서의 검출률과 각 모델의 별도 평가 수치는 6절과 모델 평가 문서를 참조한다.
+
 ### 두 버전이 공유하는 메시지와 클립 규칙
 
 | 출발 → 도착 | 메시지 또는 데이터 | 그림에서 전달할 의미 |
@@ -165,6 +178,10 @@ Kaggle은 **오프라인 학습 환경**이다. 각 버전 그림 위에 얇은 
 | V1 서버 · 얼굴 | FER2013 이미지와 FER+ 라벨, CelebA, RAVDESS, GRID | 노트북 5 `em-face-convnext.ipynb`. 공개 OpenCV YuNet으로 얼굴을 잘라 PyTorch·timm의 ConvNeXt-Tiny 전체를 8에포크 학습 | 공개 `yunet.onnx` + 학습된 `convnext.onnx`. OpenCV와 ONNX Runtime. 현재 V1 배포 설정에서 얼굴 추론은 CPU |
 | V2 PC · 소리 | FSD50K 개발 세트 | 노트북 3 `em11-finetune.ipynb`. Google YAMNet의 임베딩을 입력받는 마지막 분류층을 14에포크 학습 | `yamnet-head/` TensorFlow SavedModel. TensorFlow, TensorFlow Hub, tf-keras, NumPy. CPU 실행 |
 | V2 PC · 얼굴 | V1과 동일한 네 얼굴 데이터셋과 분할 | 노트북 6 `em-face-mediapipe.ipynb`. 공개 Google MediaPipe Face Landmarker의 표정 계수 52개와 머리 자세값 3개로 55→32→2 분류기를 60에포크 학습 | 공개 `face_landmarker.task` + 학습된 `mediapipe-head.json`. MediaPipe Tasks와 NumPy. CPU 실행 |
+
+**Pavel의 Kaggle 노트북**
+
+[1 · 데이터 준비](https://www.kaggle.com/code/skydish/modelcomparison-prepare) · [2 · 기존 모델 비교](https://www.kaggle.com/code/skydish/modelcomparison-compare) · [3 · V2 YAMNet와 배포 파일](https://www.kaggle.com/code/skydish/final-run-yamnet/output) · [4 · V1 AST](https://www.kaggle.com/code/skydish/ast-final-run) · [5 · V1 ConvNeXt](https://www.kaggle.com/code/skydish/convnext-finetuning) · [6 · V2 MediaPipe와 배포 파일](https://www.kaggle.com/code/skydish/mediapipe-finetuning/output)
 
 `server/tools/model_folder.py`가 공개 모델과 팀 학습 결과를 모아 `models-server/` 또는 `models-device/` 폴더를 구성한다. `encore_server.profiles`는 지정된 파일과 고정된 SHA-256 해시를 검사하고 모델을 연다. Git에는 학습 노트북·실행 코드·기대 해시가 있다. 가중치 파일은 배포 환경에 별도로 공급한다. 이번 V1 실증용 묶음에는 팀 노트북 4·5의 두 파일, 공개 AST의 가중치와 설정 두 개, 공개 YuNet이 들어 있다. 6개 파일 합계는 **458,944,865 B(약 459 MB)**다. 배포 준비 단계에서 로컬 묶음이 서버 프로필의 파일·해시 검사를 통과했다.
 
@@ -298,7 +315,7 @@ flowchart TB
 1. 기존 세 장의 제목은 ‘V1 원격 추론’, ‘V2 온디바이스 추론’, ‘V1 배포’로 유지한다. 배포 페이지에는 RunPod 실증 경로(4.1절)와 Compose·Kubernetes 구성(4.2절)을 구분해 배치한다. 상자에는 **제품명과 역할**을 함께 쓴다. 예를 들어 ‘SQLite’는 위치에 따라 ‘PC 세션 로그’ 또는 ‘서버 FINAL 전송 대기열’이 된다.
 2. V1·V2 상단에는 3절의 해당 학습 경로 두 줄을 배치한다. 런타임 흐름은 실선, 학습된 파일의 전달은 ‘모델 파일’이라고 표시한 점선으로 연결한다. V1·V2의 공통 PC 기능은 같은 이름과 색을 유지한다.
 3. 원격 경계를 넘는 두 화살표를 따로 그린다. PC에서 V1 서버로 향하는 화살표는 ‘분석 미디어 · WebP + Opus’, 돌아오는 화살표는 ‘이벤트 메타데이터 · 촬영 시각’이다. V2의 같은 화살표는 PC 안의 루프백에 둔다. 원본 촬영 → 버퍼 → WebM은 두 장 모두 PC 안에서 끝난다.
-4. 배포 그림에는 확인한 수준을 붙인다. 팀 main, 작업 브랜치, RunPod 실증 범위를 구별하고, RDS·이력 저장 같은 선택 기능은 해당 화살표에 조건을 적는다.
+4. 배포 그림에는 확인한 수준을 붙인다. 팀 main, RunPod 실증, 로컬 CPU 재생 시험 범위를 구별하고, RDS·이력 저장 같은 선택 기능은 해당 화살표에 조건을 적는다.
 
 **원본과 근거**
 [팀 main 기준 커밋](https://github.com/SWE-encore/encoremoment/commit/f9e24caf13faefef8f55b807952f96f405ad3b3b) · [모델 프로필과 평가](https://github.com/SWE-encore/encoremoment/blob/f9e24caf13faefef8f55b807952f96f405ad3b3b/docs/app-versions.md) · [V1 코덱 협상 PR](https://github.com/SWE-encore/encoremoment/pull/86)
