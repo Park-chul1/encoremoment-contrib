@@ -71,7 +71,7 @@ opts+=(-S "$socket")
 dir=$(ssh "${opts[@]}" "$remote" 'umask 077; mktemp -d /tmp/encore-live.XXXXXXXX')
 [[ "$dir" =~ ^/tmp/encore-live\.[a-zA-Z0-9]+$ ]] || exit 1
 printf 'Connected to %s. Demo directory: %s\n' "$remote" "$dir"
-tar -czf - server/encore_server/*.py server/requirements.txt contracts/schema/messages.schema.json contracts/reference/encore_contract.py |
+tar -czf - server/encore_server/*.py server/requirements.txt contracts/schema/messages.schema.json contracts/reference/encore_contract.py contracts/reference/encore_opus.py |
   ssh "${opts[@]}" "$remote" "tar -xzf - -C '$dir'"
 python3 -m http.server 8000 --bind 127.0.0.1 --directory client/tab-demo &
 web_pid=$!

@@ -54,6 +54,9 @@ def main(argv=None):
     parser.add_argument("--demo", action="store_true", help="start a local contract fixture server")
     parser.add_argument("--scenario", type=Path, help="contract scenario for demo or external fake server")
     parser.add_argument("--server", default="ws://127.0.0.1:8765")
+    parser.add_argument("--profile", choices=("v1",), help="prefer WebP and Opus for remote inference")
+    parser.add_argument("--camera-codec", choices=("rgb", "jpeg", "webp"), help="preferred analysis image codec")
+    parser.add_argument("--audio-codec", choices=("pcm", "opus"), help="preferred analysis audio codec")
     parser.add_argument("--session-id")
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--no-player", action="store_true", help="UI/contract development without GStreamer")
@@ -82,6 +85,8 @@ def main(argv=None):
     parser.add_argument("--trigger", action="append", metavar="REACTION=LEVEL",
                         help="with --local-server: detector trigger level, e.g. laughter=0.6 (repeatable)")
     args = parser.parse_args(argv)
+    if args.profile and (args.local_server or args.demo or args.scenario):
+        parser.error("--profile v1 requires a live server connection")
     if args.video and (args.no_player or args.headless):
         parser.error("video requires the graphical GStreamer player")
     live_input = args.mic or args.mic_wav is not None
@@ -146,7 +151,9 @@ def main(argv=None):
         # one after End (R11).
         url = server.url if server else (local.url if local else args.server)
         mic_clock = args.no_player and scenario is None
-        maker = SessionMaker(url, args.log, live=scenario is None, mic_clock=mic_clock)
+        maker = SessionMaker(url, args.log, live=scenario is None, mic_clock=mic_clock,
+                             camera_codec=args.camera_codec or ("webp" if args.profile else "rgb"),
+                             audio_codec=args.audio_codec or ("opus" if args.profile else "pcm"))
         session = maker(scenario["session_id"] if scenario else args.session_id)
         driver = ScenarioDriver(session, scenario) if scenario else None
         mic = None

@@ -6,3 +6,5 @@ jsonschema>=4.18,<5
 # Streaming conversion for microphones that expose their native PCM format.
 numpy>=1.26,<3
 soxr>=0.5,<2
+# JPEG and WebP analysis frames on compatible servers.
+Pillow>=10.3,<14

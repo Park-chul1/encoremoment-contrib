@@ -37,6 +37,7 @@ SessionView = _contract.SessionView
 PC_TO_SERVER = _contract.PC_TO_SERVER
 AUDIO_RATE = _contract.AUDIO_RATE
 decode_audio_frame = _contract.decode_audio_frame
+opus_available = _contract.opus_available
 
 SCHEMA = json.loads((CONTRACTS_DIR / "schema" / "messages.schema.json").read_text())
 _VALIDATOR = Draft202012Validator(SCHEMA)

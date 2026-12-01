@@ -11,7 +11,10 @@ Rules implemented here are written out in contracts/README.md.
 
 from __future__ import annotations
 
+from functools import lru_cache
+import importlib.util
 import json
+from pathlib import Path
 import struct
 from collections import Counter
 from dataclasses import dataclass, field
@@ -35,7 +38,20 @@ _AUDIO_MAX_HEADER = 4_096
 _LEN = struct.Struct("!I")
 
 
-def encode_audio_frame(header: dict[str, Any], pcm: bytes) -> bytes:
+@lru_cache(maxsize=1)
+def _opus():
+    # Each application loads this reference file directly from the checkout.
+    spec = importlib.util.spec_from_file_location("encore_opus", Path(__file__).with_name("encore_opus.py"))
+    codec = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(codec)
+    return codec
+
+
+def opus_available() -> bool:
+    return _opus().library() is not None
+
+
+def encode_audio_frame(header: dict[str, Any], pcm: bytes, *, opus=False) -> bytes:
     """Build the binary WebSocket payload for one audio chunk."""
     if header.get("kind") != "audio_chunk":
         raise ValueError("not an audio_chunk header")
@@ -44,11 +60,19 @@ def encode_audio_frame(header: dict[str, Any], pcm: bytes) -> bytes:
     head = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode()
     if len(head) > _AUDIO_MAX_HEADER:
         raise ValueError("audio_chunk header too large")
-    return _LEN.pack(len(head)) + head + pcm
+    prefix = _LEN.pack(len(head)) + head
+    if opus:
+        if header.get("sample_rate") != AUDIO_RATE:
+            raise ValueError("Opus transport requires 16 kHz audio")
+        return b"EMO1" + prefix + _opus().encode(pcm)
+    return prefix + pcm
 
 
 def decode_audio_frame(data: bytes) -> tuple[dict[str, Any], bytes]:
     """Split a binary frame into (header, pcm). Raises ValueError if malformed."""
+    opus = data.startswith(b"EMO1")
+    if opus:
+        data = data[4:]
     if len(data) < _LEN.size:
         raise ValueError("frame too short")
     (n,) = _LEN.unpack_from(data)
@@ -61,6 +85,11 @@ def decode_audio_frame(data: bytes) -> tuple[dict[str, Any], bytes]:
     if not isinstance(header, dict) or header.get("kind") != "audio_chunk":
         raise ValueError("binary frame without an audio_chunk header")
     pcm = data[_LEN.size + n :]
+    if opus:
+        samples = header.get("samples")
+        if type(samples) is not int or not 0 < samples <= AUDIO_MAX_SAMPLES or header.get("sample_rate") != AUDIO_RATE:
+            raise ValueError("invalid Opus sample count or rate")
+        pcm = _opus().decode(pcm, samples)
     if not isinstance(header.get("samples"), int) or len(pcm) != 2 * header["samples"]:
         raise ValueError(f"payload is {len(pcm)} bytes; header says {header.get('samples')} samples")
     return header, pcm
