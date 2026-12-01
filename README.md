@@ -37,7 +37,7 @@ For a demonstration, the Chrome prototype substitutes shared-tab audio and frame
 
 ### V1 and V2 runtime verification · 2026-12-01
 
-[Diagram guide (한국어)](docs/diagrams/architecture-guide.ko.md) · [V1 image](docs/diagrams/v1.png) · [V2 image](docs/diagrams/v2.png) · [Deployment image](docs/diagrams/deployment.png) · [Editable draw.io source](docs/diagrams/encore-moment.drawio)
+[Team architecture PDF (한국어)](docs/diagrams/Encore_Moment_Team_Architecture.pdf) · [Diagram guide (한국어)](docs/diagrams/architecture-guide.ko.md) · [V1 image](docs/diagrams/v1.png) · [V2 image](docs/diagrams/v2.png) · [Deployment image](docs/diagrams/deployment.png) · [Editable draw.io source](docs/diagrams/encore-moment.drawio)
 
 Both versions use the desktop camera and microphone, the same five reaction types (laughter, scream, gasp, cheering and applause), and the same local clip recorder. The difference is where inference runs. The original figure above shows the Submission B deployment target. The two diagrams below show what the desktop actually connects to.
 

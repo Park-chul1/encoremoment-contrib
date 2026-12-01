@@ -42,6 +42,8 @@ sequenceDiagram
 
 이 그림은 V1의 전체 동작을 설명한다. 실제 RunPod 안에서 측정한 WebSocket 왕복, 로컬 녹화 시험, 발표 PC와 Pod 사이에서 추가로 확인할 경로는 4.1절의 검증 표에 구분해 두었다. **V2에서는 추론 서버 상자도 사용자 PC 안으로 들어온다.** 데스크톱과 로컬 CPU 추론기는 127.0.0.1의 WebSocket으로 RGB와 PCM을 주고받고, 같은 GStreamer 버퍼에서 클립을 만든다.
 
+[팀 공유용 아키텍처 PDF · 8쪽](Encore_Moment_Team_Architecture.pdf)
+
 **기존 그림 바로 열기**
 [V1 서버형 PNG](v1.png) · [V2 온디바이스 PNG](v2.png) · [기존 배포 구성 PNG](deployment.png) · [세 그림이 들어 있는 draw.io 편집본](encore-moment.drawio)
 
