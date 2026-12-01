@@ -28,6 +28,88 @@ The target server has a session API, a Redis work queue, an inference worker, an
 
 For a demonstration, the Chrome prototype substitutes shared-tab audio and frames for the desktop sensors. The native desktop demo uses fixtures for clip review. [Run the prototype](client/tab-demo/README.md) · [Desktop implementation](docs/architecture.md)
 
+<a id="runtime-verification"></a>
+
+### V1 and V2 runtime verification · 2026-12-01
+
+[Diagram guide (한국어)](docs/diagrams/architecture-guide.ko.md) · [V1 image](docs/diagrams/v1.png) · [V2 image](docs/diagrams/v2.png) · [Deployment image](docs/diagrams/deployment.png) · [Editable draw.io source](docs/diagrams/encore-moment.drawio)
+
+Both versions use the desktop camera and microphone, the same five reaction types (laughter, scream, gasp, cheering and applause), and the same local clip recorder. The difference is where inference runs. The original figure above shows the Submission B deployment target. The two diagrams below show what the desktop actually connects to.
+
+#### V1 · Remote GPU inference
+
+```mermaid
+flowchart TB
+    subgraph PC["Viewer's PC"]
+        capture["Camera and microphone"]
+        session["PySide6 desktop session"]
+        buffer["GStreamer rolling disk buffer"]
+        clip["Local WebM and JSON clip index"]
+        capture --> session
+        capture --> buffer --> clip
+        session -->|Event capture times| clip
+    end
+    subgraph POD["RunPod GPU host"]
+        ws["Python websockets session server"]
+        audio["AST + LoRA · PyTorch CUDA"]
+        face["YuNet + ConvNeXt-Tiny · OpenCV and ONNX Runtime CPU"]
+        detect["EM-11 reaction rules"]
+        ws --> audio --> detect
+        ws --> face --> detect
+    end
+    session -->|WebSocket · WebP samples and Opus audio| ws
+    detect -->|OPEN / UPDATE / FINAL metadata| session
+    detect -.->|FINAL if history is enabled| db["SQLite outbox → PostgreSQL"]
+```
+
+The PC keeps recording-quality footage. The server returns IDs, phases and timestamps so the PC can pin the preceding 15 seconds, extend the window on a repeat trigger, and save through 10 seconds after the last trigger. Control acknowledgements and live diagnostic scores also use the return connection.
+
+#### V2 · On-device inference
+
+```mermaid
+flowchart TB
+    subgraph PC["Viewer's PC · CPU"]
+        capture["Camera and microphone"]
+        session["PySide6 desktop session"]
+        local["Local detector · loopback WebSocket"]
+        audio["TensorFlow YAMNet + trained audio head"]
+        face["MediaPipe Face Landmarker + trained face head"]
+        event["EM-11 reaction rules"]
+        buffer["GStreamer rolling disk buffer"]
+        clip["Local WebM and JSON clip index"]
+        capture --> session
+        capture --> buffer --> clip
+        session -->|RGB samples and PCM audio| local
+        local --> audio --> event
+        local --> face --> event
+        event -->|Event metadata| session
+        session -->|Event capture times| clip
+    end
+```
+
+| Path | Evidence | Remaining demonstration |
+|---|---|---|
+| V1 remote inference | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Run the presentation laptop's camera and mic through its SSH tunnel and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
+| V2 on-device inference | Both profiles passed the rule and message-contract tests using test doubles. The public Face Landmarker file matched its expected checksum. V2 sends analysis media over loopback, so external media upload is 0 B. | Run the exact team profile with notebook 3's `yamnet-head.tar.gz` and notebook 6's `mediapipe-head.json`. Both team exports are pending on the verification machine. |
+| PC storage | Both profiles save WebM files with a JSON clip index. The integration build (`0374933`) also journals accepted event revisions and session activity in SQLite. A test of one event recorded OPEN, UPDATE and FINAL at cursors 1, 2 and 3. | The SQLite desktop journal is on the integration branch. On team `main`, use `--log PATH` to retain the JSON Lines session trace. |
+| Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | The RunPod demo ran with history disabled. Configure the PostgreSQL connection and enable `--record-history` to retain FINALs there. |
+| Deployment | The verified RunPod service used three Python environments and a 50 GB volume. Team `main` contains Docker Compose and Kubernetes definitions. | The fine-tuned V1 container overlays were checked in the integration build. A live GPU Kubernetes rollout is pending. |
+
+On the same 12-second fixed-portrait/laughter input, the V1 client sent **4,537,091 B** with RGB + PCM, **540,587 B** with JPEG Q85 + PCM and **96,984 B** with WebP Q87 + Opus at 24 kbps. WebP + Opus reduced the binary message payload by **82.06% versus JPEG + PCM**. All three runs delivered the laughter event with zero dropped audio chunks. The face-detected flag appeared in 23, 23 and 18 of 23 analysis windows respectively. These counts describe this fixture. The byte totals exclude control messages and network framing.
+
+**Running the profiles.** From the repository root, with the model folders and Python environments prepared, use the commands below. Enable the camera in the desktop UI to exercise face inference and clip export. [Model files and environment setup](docs/app-versions.md) · [PostgreSQL setup and restart check](deploy/README.md) · [Event schema and primary key](server/sql/001_reaction_events.sql)
+
+```sh
+# V1: use the SSH user, host and port shown by your GPU provider.
+ssh -N -L 8765:127.0.0.1:8765 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST"
+# On the PC, in another terminal while the tunnel is open:
+PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765
+
+# V2: run the CPU detector on the PC. The desktop Python must include the YAMNet dependencies.
+PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --local-server device \
+  --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
+```
+
 ---
 
 ## 📹 Video
@@ -153,6 +235,8 @@ This integration does not add empty service skeletons or invent new APIs.
 ---
 
 ## 📊 Current Behavior and Remaining Work
+
+The table below records the earlier desktop integration milestone. For the current V1, V2 and database checks, see [Runtime verification](#runtime-verification).
 
 | Component | Current behavior | Remaining work |
 |---|---|---|
