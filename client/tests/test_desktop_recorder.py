@@ -160,7 +160,7 @@ def test_interrupted_capture_cleanup_and_active_owner(tmp_path):
     assert load_index(dev.index)[0].status is ClipStatus.UNAVAILABLE
 
 
-@pytest.mark.parametrize("camera_mode", ["raw", "mjpeg_5fps"])
+@pytest.mark.parametrize("camera_mode", ["raw", "raw_25fps", "mjpeg_5fps"])
 def test_native_camera_audio_clip_decodes_and_persists(tmp_path, monkeypatch, camera_mode):
     pytest.importorskip("gi")
     from encore_client.clips.capture import gst
@@ -168,18 +168,19 @@ def test_native_camera_audio_clip_decodes_and_persists(tmp_path, monkeypatch, ca
     if not all(Gst.ElementFactory.find(name) for name in
                ("videotestsrc", "splitmuxsink", "vp8enc", "vp8dec", "webmmux", "opusenc", "opusdec")):
         pytest.skip("GStreamer media plugins unavailable")
-    if camera_mode == "mjpeg_5fps":
-        if not all(Gst.ElementFactory.find(name) for name in ("jpegenc", "jpegdec")):
-            pytest.skip("GStreamer JPEG plugins unavailable")
+    if camera_mode != "raw":
+        source_caps = "video/x-raw,framerate=25/1"
+        if camera_mode == "mjpeg_5fps":
+            if not all(Gst.ElementFactory.find(name) for name in ("jpegenc", "jpegdec")):
+                pytest.skip("GStreamer JPEG plugins unavailable")
+            source_caps = "video/x-raw,framerate=5/1 ! jpegenc"
         native_launch = Gst.parse_launch
 
-        def compressed_camera(description):
-            # Some webcams expose compressed frames and only five frames per second.
-            description = description.replace("videotestsrc name=camera",
-                "videotestsrc name=camera ! video/x-raw,framerate=5/1 ! jpegenc")
-            return native_launch(description)
+        def fixed_rate_camera(description):
+            return native_launch(description.replace(
+                "videotestsrc name=camera", f"videotestsrc name=camera ! {source_caps}"))
 
-        monkeypatch.setattr(Gst, "parse_launch", compressed_camera)
+        monkeypatch.setattr(Gst, "parse_launch", fixed_rate_camera)
     session = Session()
     index = tmp_path / "native.json"
     dev = DesktopRecorder(index, session, permission_check=lambda: True,
@@ -233,3 +234,41 @@ def test_native_camera_audio_clip_decodes_and_persists(tmp_path, monkeypatch, ca
         assert len(load_index(index)) == 1
     finally:
         dev.shutdown()
+
+
+def test_fast_camera_preserves_capture_outage(tmp_path):
+    pytest.importorskip("gi")
+    from encore_client.clips.capture import gst
+    Gst = gst()
+    if not all(Gst.ElementFactory.find(name) for name in ("splitmuxsink", "vp8enc", "webmmux")):
+        pytest.skip("GStreamer recording plugins unavailable")
+    camera = GstCamera(tmp_path, source="appsrc is-live=true format=time")
+    try:
+        camera.faces.set_property("wait-on-eos", False)  # No UI consumer in this probe.
+        source = camera.pipeline.get_by_name("camera")
+        source.set_property("caps", Gst.Caps.from_string(
+            "video/x-raw,format=GRAY8,width=32,height=16,framerate=25/1"))
+        spans = []
+
+        def observe(_pad, info):
+            buf = info.get_buffer()
+            spans.append((buf.pts, buf.pts + buf.duration))
+            return Gst.PadProbeReturn.OK
+
+        camera.cadence.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, observe)
+        for i in range(125):
+            if 50 <= i < 75:
+                continue  # A real second with no camera data.
+            buf = Gst.Buffer.new_allocate(None, 32 * 16, None)
+            buf.pts = i * 40 * Gst.MSECOND
+            buf.duration = 40 * Gst.MSECOND
+            assert source.emit("push-buffer", buf) == Gst.FlowReturn.OK
+        source.emit("end-of-stream")
+        result = camera.pipeline.get_bus().timed_pop_filtered(
+            5 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+        assert result and result.type == Gst.MessageType.EOS
+        assert any(end <= 2 * Gst.SECOND for start, end in spans)
+        assert any(start >= 3 * Gst.SECOND for start, end in spans)
+        assert all(end <= 2 * Gst.SECOND or start >= 3 * Gst.SECOND for start, end in spans)
+    finally:
+        camera.close()
