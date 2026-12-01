@@ -1,5 +1,7 @@
 # Integrated architecture and decisions
 
+For the current implementation, see [desktop runtime and model training](desktop-runtime.md). The integration notes below describe the earlier desktop milestone.
+
 ## Sources and scope
 
 - Submission A preserves the earlier smart-TV scope; Submission B defines the current PC-first design.

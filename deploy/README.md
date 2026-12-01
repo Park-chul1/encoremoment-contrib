@@ -39,6 +39,19 @@ The inference image includes TensorFlow with CUDA libraries and a separate Media
 
 The standalone smoke client needs `websockets==15.0.1` (in the server requirements). It checks for a FINAL of the expected class and the YAMNet model ID. Use a recording the team has permission to process. This command tests the audio stream with camera off. A PC camera-and-microphone acceptance run remains a separate check.
 
+## Run the fine-tuned V1 profile on a GPU
+
+The V1 image runs AST + LoRA on CUDA and YuNet + ConvNeXt-Tiny on CPU. Build on a Linux x86-64 GPU host with Docker's NVIDIA runtime and a driver compatible with the pinned PyTorch CUDA build. Use the [model folder instructions](../docs/app-versions.md#the-model-files) to assemble the published weights and the outputs of Kaggle notebooks 4 and 5. The server reads this folder from the read-only mount and checks its pinned weight digests before starting the workers.
+
+```sh
+export ENCORE_MODEL_BUNDLE=/absolute/path/to/models-server
+docker compose -f deploy/compose.yaml -f deploy/compose.v1.yaml up --build --wait
+.venv/bin/python deploy/smoke.py --server ws://127.0.0.1:8876 \
+  --wav "$REACTION_WAV" --expect laughter --expect-model ast-lora
+```
+
+The smoke recording must contain a reaction strong enough for the audio-only rule. To run the desktop client, forward port 8876 as above and start it with `--profile v1 --server ws://127.0.0.1:8876 --no-player --mic`. Enable the camera to exercise the face path. For the disposable PostgreSQL archive, append `-f deploy/compose.history.yaml` before the Compose subcommand and set the test password described below. A Kubernetes overlay for the same image is documented in [the cluster guide](k8s/README.md#fine-tuned-v1-profile).
+
 ## Verify persistent event history
 
 For an isolated test, the Compose override adds PostgreSQL 16 with a named volume and initializes a fresh database with the repository migration. Database connections stay on the Compose network. Set a local test password, keep the same value across restarts, and run both commands in the same shell.

@@ -92,9 +92,13 @@ def main():
     ap.add_argument("--server", default="ws://127.0.0.1:8765")
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--pc", action="store_true", help="use the actual desktop client with the loudness fixture")
-    source.add_argument("--wav", type=Path, help="approved reaction recording for the YAMNet image")
+    source.add_argument("--wav", type=Path, help="labeled reaction recording for a trained audio model")
     ap.add_argument("--expect", choices=("laughter", "scream", "gasp", "cheering", "applause"), default="laughter")
+    ap.add_argument("--expect-model", choices=("google/yamnet/1", "ast-lora"),
+                    help="model ID expected with --wav (default: google/yamnet/1)")
     args = ap.parse_args()
+    if args.expect_model and not args.wav:
+        ap.error("--expect-model requires --wav")
     if args.pc:
         if args.expect != "laughter":
             ap.error("--pc expects laughter from the fixture")
@@ -138,7 +142,7 @@ def main():
 
     results = replay(ws_url, off)
     finals = [msg["event"] for msg in results if msg["event"]["phase"] == "FINAL"]
-    model = "google/yamnet/1" if args.wav else "loudness-standin"
+    model = (args.expect_model or "google/yamnet/1") if args.wav else "loudness-standin"
     # A loaded model's name ends in its weights' digest: google/yamnet/1@sha256:...
     matches = [ev for ev in finals if ev["reaction"]["type"] == args.expect
                and ev["source"]["model"].partition("@")[0] == model]

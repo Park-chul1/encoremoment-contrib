@@ -56,6 +56,7 @@ from typing import Any, Callable, Protocol
 
 from ..clock import monotonic_ms
 from . import ws
+from .journal import SessionJournal
 from .contract import AUDIO_MAX_SAMPLES, PC_TO_SERVER, SessionView, encode_audio_frame, opus_available
 
 STREAM_PATH = "/v1/sessions/{session_id}/stream"
@@ -283,17 +284,22 @@ class DeliveryLog:
 
     def __init__(self, path: str | Path | None, clock: Callable[[], int] = monotonic_ms) -> None:
         self.clock = clock
+        self.journal: SessionJournal | None = None
         self.entries: list[dict[str, Any]] = []
         self._fh = open(path, "a", encoding="utf-8") if path else None  # noqa: SIM115
 
     def write(self, what: str, **data: Any) -> None:
         entry = {"t_ms": self.clock(), "what": what, **data}
         self.entries.append(entry)
+        if self.journal is not None:
+            self.journal.step(entry)
         if self._fh is not None:
             self._fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
             self._fh.flush()
 
     def close(self) -> None:
+        if self.journal is not None:
+            self.journal.close()
         if self._fh is not None:
             self._fh.close()
             self._fh = None
@@ -312,9 +318,11 @@ class Session:
         *,
         transport_factory: Callable[[str], Transport] = WsTransport,
         log: DeliveryLog | None = None,
+        event_db: Path | None = None,
         clock: Callable[[], int] = monotonic_ms,
         microphone_on_start: bool = False,
         camera_codec: str = "rgb",
+        webp_quality: int = 87,
         audio_codec: str = "pcm",
         reconnect_delays_ms: tuple[int, ...] | None = None,
     ) -> None:
@@ -329,6 +337,7 @@ class Session:
         """
         self.session_id = session_id or new_session_id()
         self.camera_codec = camera_codec
+        self.webp_quality = webp_quality
         self.audio_codec = audio_codec
         self._camera_formats = set()
         if camera_codec != "rgb":
@@ -365,6 +374,10 @@ class Session:
         self.end_settled: bool | None = None  # End: True if everything was confirmed, False if it timed out
         self._end_by_ms: int | None = None
         self.log = log or DeliveryLog(None, clock)
+        if event_db is not None:
+            journal = SessionJournal(event_db, self.session_id)
+            self.log.journal = journal
+            self.view.on_event_applied = lambda cursor, event: journal.event(clock(), cursor, event)
         self._seq = 0
         self._audio_generation: int | None = None
         self._audio_chunk = 0
@@ -577,7 +590,7 @@ class Session:
                         try:
                             pixels = Image.frombytes("RGB", (320, 180), rgb)
                             if codec == "webp":
-                                pixels.save(encoded, format="WEBP", quality=87, method=4)
+                                pixels.save(encoded, format="WEBP", quality=self.webp_quality, method=4)
                             else:
                                 pixels.save(encoded, format="JPEG", quality=85, subsampling=2)
                         except OSError as exc:
@@ -748,7 +761,7 @@ class Session:
             supported = self._can_encode_opus and getattr(self._transport, "supports_audio_opus", False)
             self.log.write("audio_codec", codec="opus-24k" if supported else "pcm")
         if self.camera_codec != "rgb":
-            codec = {"webp": "webp-q87", "jpeg": "jpeg-q85", "rgb": "rgb"}[self._camera_encoding()]
+            codec = {"webp": f"webp-q{self.webp_quality}", "jpeg": "jpeg-q85", "rgb": "rgb"}[self._camera_encoding()]
             self.log.write("camera_codec", codec=codec)
         if resumed:
             self.reconnects += 1

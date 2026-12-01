@@ -18,6 +18,11 @@ This repository builds Encore Moment as a PC application, the platform where the
 ---
 
 ## ⚙️ System Architecture
+
+[Current desktop data flows, fine-tuned models and event storage](docs/desktop-runtime.md) · [Model profiles and results](docs/app-versions.md) · [Deployment](deploy/README.md)
+
+**Submission B deployment target**
+
 ![Encore Moment System Architecture. The PC sends microphone audio and sampled audience-camera frames to the server. The Kubernetes inference service detects reactions and signals the PC to save a local clip.](docs/images/system-architecture.svg)
 
 The desktop client uses the viewer’s camera and microphone. The camera starts off. When the viewer enables it, the client keeps recent audience footage in a rolling disk buffer and sends sampled camera frames for analysis. The content player provides an echo-cancellation reference so the server can distinguish audience sounds from the soundtrack. With the camera off, microphone-based detection can still add events to the timeline.
