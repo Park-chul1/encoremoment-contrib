@@ -44,7 +44,9 @@ class ScreenPanel(QWidget):
         self.session_active = session_active
         on = self.recorder.on
         self.indicator.setText(ON if on else OFF)
-        self.indicator.setStyleSheet(f"color: {'#c62828' if on else '#888888'}; font-weight: 600")
+        style = f"color: {'#c62828' if on else '#888888'}; font-weight: 600"
+        if self.indicator.styleSheet() != style:  # re-styling every tick re-lays the window out
+            self.indicator.setStyleSheet(style)
         self.toggle_btn.setText("■ Stop screen recording" if on else "Record screen")
         self.toggle_btn.setEnabled(on or (session_active and self.unavailable_reason is None))
         if self.unavailable_reason is not None:
@@ -56,4 +58,9 @@ class ScreenPanel(QWidget):
         else:
             text = "" if session_active else "Start a session to record the screen."
         self.detail.setText(text)
-        self.detail.setVisible(bool(text))
+        # Unavailable on this OS: the disabled button says enough, and the reason is
+        # its tooltip. Decided here, once per refresh, so the line is never shown and
+        # hidden again within a tick (that made the whole window jump).
+        unavailable = self.unavailable_reason is not None
+        self.toggle_btn.setToolTip(text if unavailable else "")
+        self.detail.setVisible(bool(text) and not unavailable)

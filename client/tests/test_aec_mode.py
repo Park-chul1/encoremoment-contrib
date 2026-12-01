@@ -305,7 +305,7 @@ def test_the_workspace_shows_the_switch_under_the_microphone_and_it_works(tmp_pa
         workspace.live_microphone = mic
         workspace.add_microphone(MicrophoneSwitch(session, FakeDevice(), source="test device"))
         workspace.add_echo_control(AecMode(session, mic))
-        layout = workspace.layout()
+        layout = workspace.mic_card.layout()  # the microphone card (ui/theme.py)
         assert layout.indexOf(workspace.echo) == layout.indexOf(workspace.microphone) + 1
         workspace.refresh()
         assert not workspace.echo.button.isEnabled()

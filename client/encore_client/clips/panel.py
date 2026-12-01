@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QLabel, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget
 from .deletion import DeletionManager
 from .download import unavailable_reason as download_unavailable_reason
 from .model import ClipStatus, effective_label, gap_detail, load_index, playable_path
@@ -79,13 +79,21 @@ class ClipPanel(QWidget):
         # Asks before deleting; tests replace it.
         self.confirm_delete = self._ask
         layout = QVBoxLayout(self)
-        label = QLabel("Saved audience clips (separate from the live event list)")
-        label.setToolTip(str(index_path))
-        label.setWordWrap(True)
-        layout.addWidget(label)
-        for widget in (self.list, self.detail, self.play_button, self.stop_button,
-                       self.download_button, self.delete_button, self.refresh_button, self.video):
-            layout.addWidget(widget)
+        layout.setContentsMargins(0, 8, 0, 0)
+        self.list.setToolTip(f"Saved audience clips: {index_path}")
+        self.list.setMaximumHeight(170)
+        layout.addWidget(self.list)
+        layout.addWidget(self.detail)
+        # Playback first, then managing the clip, so the row reads left to right.
+        playback = QHBoxLayout()
+        playback.addWidget(self.play_button, 2)
+        playback.addWidget(self.stop_button, 1)
+        manage = QHBoxLayout()
+        for button in (self.download_button, self.delete_button, self.refresh_button):
+            manage.addWidget(button, 1)
+        layout.addLayout(playback)
+        layout.addLayout(manage)
+        layout.addWidget(self.video)
         self.reload()
 
     # ---- loading --------------------------------------------------------------------
