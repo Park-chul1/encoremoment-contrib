@@ -159,7 +159,7 @@ def main(argv=None):
                 code = max(code, run_headless(session, driver, args.timeout, mic))
             return code
         from PySide6.QtCore import Qt, QTimer
-        from PySide6.QtWidgets import QApplication, QDockWidget, QMainWindow
+        from PySide6.QtWidgets import QApplication, QDockWidget, QMainWindow, QScrollArea
         from .ui.workspace import Workspace
         app = QApplication.instance() or QApplication(sys.argv[:1])
         recorder_factory = None
@@ -183,10 +183,21 @@ def main(argv=None):
                 unavailable_reason())
         if args.no_player:
             win = QMainWindow()
-            win.setCentralWidget(workspace)
+            # The workspace (sensing rows, event list, clips and the clip video) is
+            # taller than a laptop screen: scroll it instead of squashing the video.
+            # Without the film player the clip plays under the Saved clips buttons: give it room.
+            workspace.clips.video.setMinimumHeight(320)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            # A scroll bar that comes and goes changes the width, the text wrapping and
+            # so the height again: keep it, so the page cannot shake between the two.
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            scroll.setWidget(workspace)
+            win.setCentralWidget(scroll)
             win.setWindowTitle("Encore Moment — microphone test (no player)" if mic_clock
                                else "Encore Moment — contract/UI development")
-            win.resize(800, 900)
+            win.resize(900, 900)
         else:
             try:
                 from .player.window import PlayerWindow
