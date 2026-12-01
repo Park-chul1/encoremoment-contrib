@@ -20,6 +20,17 @@ This is an evaluation only. The server, the detector and the contract still know
 and gasp, and YAMNet stays the production model for the demo (team decision, 2026-11-26). The
 candidate reactions are measured, not added.
 
+The notebooks:
+
+| | What it does | In the repository (`server/tools/kaggle/`) | On Kaggle |
+|---|---|---|---|
+| 1 | Prepares the clips | `em11-prepare.ipynb` | [modelcomparison-prepare](https://www.kaggle.com/code/skydish/modelcomparison-prepare) |
+| 2 | Compares YAMNet and AST as published | `em11-compare.ipynb` | [modelcomparison-compare](https://www.kaggle.com/code/skydish/modelcomparison-compare) |
+| 3 | Fine-tunes YAMNet (section 7) | `em11-finetune.ipynb` | [final-run-yamnet](https://www.kaggle.com/code/skydish/final-run-yamnet) |
+| 4 | Fine-tunes AST with LoRA (section 8) | `em11-ast-finetune.ipynb` | [ast-final-run](https://www.kaggle.com/code/skydish/ast-final-run) |
+| 5 | Fine-tunes ConvNeXt for faces ([face models](face-models.md)) | `em-face-convnext.ipynb` | [convnext-finetuning](https://www.kaggle.com/code/skydish/convnext-finetuning) |
+| 6 | Trains the network on MediaPipe's numbers ([face models](face-models.md)) | `em-face-mediapipe.ipynb` | [mediapipe-finetuning](https://www.kaggle.com/code/skydish/mediapipe-finetuning) |
+
 ## 1. What is compared
 
 | Variant | What runs | Where |
