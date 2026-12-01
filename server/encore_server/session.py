@@ -19,13 +19,13 @@ import json
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, wait
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from .vision import MAGIC, unpack_pair
 from .audio import HOP_MS, AudioWindows, RoomBaseline, rms_db
 from .contract import PC_TO_SERVER, SessionView, decode_audio_frame, schema_errors
 from .detector import DetectorConfig, Frame, ReactionDetector
-from .fusion import TabRules, visual_for_hop
+from .fusion import TabRules, faces_for_hop
 
 _FACE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="encore-face")
 FACE_GRACE_S = .08
@@ -42,20 +42,23 @@ class ServerSession:
         *,
         event_prefix: str = "evt",
         face_model=None,
-        smile_threshold: float = TabRules.smile,
-        quiet_ms: int = TabRules.quiet_ms,
+        rules: Mapping[str, TabRules] | None = None,
         clock: Callable[[], float] = time.monotonic,
         idle_s: float = IDLE_S,
         on_frame: Callable[[Frame], None] | None = None,
     ) -> None:
-        """``on_frame`` sees every analysed frame (scores, intensity) before the
+        """``face_model`` takes a 320x180 RGB frame and gives the frame's face scores by name, or None without a
+        face; a plain number is a smile (``laugh``). ``rules`` says which reactions a face supports and how
+        (laughter, when left out). Without a face model no reaction has rules.
+
+        ``on_frame`` sees every analysed frame (scores, intensity) before the
         detector does: a debugging view for tools such as the test bench. It is
         not part of the contract and nothing is sent to the PC for it.
         """
         self.session_id = session_id
         self.face_model = face_model
-        self.tab_rules = TabRules(smile=smile_threshold, quiet_ms=quiet_ms) if face_model is not None else None
-        self.smiles = deque(maxlen=128)
+        self.rules = {} if face_model is None else dict(rules if rules is not None else {"laughter": TabRules()})
+        self.faces = deque(maxlen=128)
         self.pending_face = None
         self.face_detected = None
         self.face_infer_ms = None
@@ -64,7 +67,7 @@ class ServerSession:
         self.faces_seen = 0
         self.model = model
         self.view = SessionView(session_id)
-        self.detector = ReactionDetector(config, self.tab_rules, event_prefix=event_prefix)
+        self.detector = ReactionDetector(config, self.rules, event_prefix=event_prefix)
         self.baseline = RoomBaseline()
         self.windows = AudioWindows()
         self.log: list[dict[str, Any]] = []
@@ -117,7 +120,7 @@ class ServerSession:
         if self._apply(header)[0] != "applied":
             return []  # old microphone generation (R8) or a retried chunk
         out = []
-        if self.tab_rules and self.windows.next_chunk is not None and self.windows.discontinuous(header):
+        if self.rules and self.windows.next_chunk is not None and self.windows.discontinuous(header):
             self._reset_media()
             out += self._commit(self.detector.close_all())
         self._collect_face()
@@ -135,29 +138,32 @@ class ServerSession:
             center = (w.start_ms + w.end_ms) // 2
             frame = Frame(w.start_ms, w.end_ms, scores, self.baseline.strength(rms_db(w.pcm)),
                           w.generation, self.view.camera_generation_at(center), w.aec)
-            if self.tab_rules and frame.camera is not None and frame.camera == self._camera_generation():
+            if self.rules and frame.camera is not None and frame.camera == self._camera_generation():
                 grace = 0
-                raw = frame.scores.get("laughter", 0)
-                if self.pending_face and self.tab_rules.assisted_audio * self.tab_rules.release_ratio <= raw < self.tab_rules.strong_audio:
+                # Worth waiting for the face only where it could decide: enough sound, but not strong.
+                if self.pending_face and any(r.assisted_audio * r.release_ratio <= frame.scores.get(reaction, 0) < r.strong_audio
+                                             for reaction, r in self.rules.items()):
                     face_ms, _, _ = self.pending_face
                     if face_ms is not None and center - HOP_MS // 2 <= face_ms < center + HOP_MS // 2:
                         grace = FACE_GRACE_S
                 self._collect_face(grace)
-                frame.visual = visual_for_hop(self.smiles, center)
+                frame.faces = faces_for_hop(self.faces, center)
             if self._on_frame is not None:
                 self._on_frame(frame)
             changes = self.detector.push(frame)
-            if rgb is not None:
-                rules = self.tab_rules
+            rules = self.rules.get("laughter")
+            if rgb is not None and rules:
                 active = self.detector.open.get("laughter")
+                smile = (frame.faces or {}).get(rules.face)
                 out.append({"kind": "demo_scores", "laughter": frame.scores.get("laughter", 0),
-                            "smile": frame.visual, "face_detected": self.face_detected,
+                            "scores": {r: frame.scores.get(r, 0) for r in self.detector.config.trigger},
+                            "faces": frame.faces, "smile": smile, "face_detected": self.face_detected,
                             "face_chunk": self.face_chunk, "face_infer_ms": self.face_infer_ms,
                             "audio_infer_ms": audio_ms, "window_end_ms": w.end_ms,
                             "face_frames": self.face_frames, "faces_seen": self.faces_seen,
-                            "fusion_window_ms": rules.window_ms, "evidence_seconds": self.detector.fusion.total,
+                            "fusion_window_ms": rules.window_ms, "evidence_seconds": self.detector.fusions["laughter"].total,
                             "target_seconds": rules.equivalent_hops * HOP_MS / 1000,
-                            "smile_threshold": rules.smile, "laughter_threshold": rules.strong_audio,
+                            "smile_threshold": rules.face_level, "laughter_threshold": rules.strong_audio,
                             "assisted_audio_threshold": rules.assisted_audio,
                             "release_ratio": rules.release_ratio, "quiet_ms": rules.quiet_ms,
                             "quiet_elapsed_ms": w.end_ms - active.last_active_ms if active else None})
@@ -167,8 +173,8 @@ class ServerSession:
     def on_idle(self) -> list[dict[str, Any]]:
         """Close open events once audio has stopped arriving (file ended, connection stalled)."""
         idle_s = self.idle_s
-        if self.tab_rules:
-            idle_s = max(idle_s, self.tab_rules.quiet_ms / 1000)
+        if self.rules:
+            idle_s = max(idle_s, max(r.quiet_ms for r in self.rules.values()) / 1000)
         if self._last_audio is not None and self._clock() - self._last_audio >= idle_s:
             self._reset_media()
             self._last_audio = None
@@ -205,6 +211,8 @@ class ServerSession:
     def _infer_face(self, rgb):
         start = time.monotonic()
         result = self.face_model(rgb)
+        if isinstance(result, (int, float)):
+            result = {"laugh": float(result)}
         return result, round((time.monotonic() - start) * 1000, 1)
 
     def _collect_face(self, grace=0):
@@ -219,27 +227,26 @@ class ServerSession:
         if image_ms is None:  # completed after a capture boundary
             return
         try:
-            score, self.face_infer_ms = future.result()
+            scores, self.face_infer_ms = future.result()
             self.face_chunk = chunk
         except Exception:
             self.face_detected = None
             return
         self.face_frames += 1
-        self.face_detected = score is not None
+        self.face_detected = scores is not None
         self.faces_seen += int(self.face_detected)
-        self.smiles.append((image_ms, score))
+        self.faces.append((image_ms, scores))
 
     def _reset_media(self):
         self.windows.reset()
-        self.smiles.clear()
+        self.faces.clear()
         self.face_detected = None
         self.face_infer_ms = self.face_chunk = None
         if self.pending_face is not None:
             _, _, future = self.pending_face
             future.cancel()
             self.pending_face = (None, None, future)
-        if self.detector.fusion:
-            self.detector.fusion.reset()
+        self.detector.reset_fusion()
 
     def _apply(self, msg: dict[str, Any]) -> tuple[str, str | None]:
         """Apply a PC message to the mirror. Returns (applied|duplicate|rejected, reason)."""
@@ -263,12 +270,11 @@ class ServerSession:
                 "playback": self._playback(ev),
                 "source": {"model": self.model.name, "config": self.detector.config.name, "aec": aec},
             }
-            if self.tab_rules and ev["reaction"]["type"] == "laughter":
-                rules = self.tab_rules
+            rules = self.rules.get(ev["reaction"]["type"])
+            if rules:
                 face = getattr(self.face_model, "name", "mediapipe-face")
                 ev["source"].update(model=self.model.name + (f"+{face}" if ev["generations"]["camera"] is not None else ""),
-                                    config=f"fusion-{rules.window_ms}ms-{rules.equivalent_hops}h-a{rules.strong_audio:g}-a{rules.assisted_audio:g}"
-                                           f"-s{rules.smile:g}-q{rules.quiet_ms}")
+                                    config=rules.name)
             msg = {
                 "schema": "encore.v1",
                 "kind": "event_update",

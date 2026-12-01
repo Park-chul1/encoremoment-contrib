@@ -62,10 +62,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from encore_server.audio import WINDOW_MS  # noqa: E402
-from encore_server.detector import REACTIONS, DetectorConfig  # noqa: E402
+from encore_server.detector import DetectorConfig  # noqa: E402
 from encore_server.fusion import TabRules  # noqa: E402
 from encore_server.session import ServerSession  # noqa: E402
 
+REACTIONS = ("laughter", "scream", "gasp")  # the server detected these when this was measured
 RATE = 16_000
 CHUNK_SAMPLES = RATE // 2  # the PC sends 0.5 s chunks
 T0 = 10_000  # capture clock at the first sample

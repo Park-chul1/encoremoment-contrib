@@ -93,7 +93,7 @@ def main():
     source = ap.add_mutually_exclusive_group()
     source.add_argument("--pc", action="store_true", help="use the actual desktop client with the loudness fixture")
     source.add_argument("--wav", type=Path, help="approved reaction recording for the YAMNet image")
-    ap.add_argument("--expect", choices=("laughter", "scream", "gasp"), default="laughter")
+    ap.add_argument("--expect", choices=("laughter", "scream", "gasp", "cheering", "applause"), default="laughter")
     args = ap.parse_args()
     if args.pc:
         if args.expect != "laughter":

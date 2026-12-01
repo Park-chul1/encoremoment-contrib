@@ -230,7 +230,7 @@ def run_case(case: Case, *, realtime: bool = False, audio_model=None, face_model
     audio = Timed(audio_model or ScriptedAudio())
     face = Timed(face_model or ScriptedFace())  # each case times its own calls
     session = ServerSession("em26", audio, face_model=face)
-    fusion = session.detector.fusion
+    fusion = session.detector.fusions["laughter"]
     trace, credited, doubled = [], set(), []
     push = fusion.push
 
@@ -276,7 +276,7 @@ def run_case(case: Case, *, realtime: bool = False, audio_model=None, face_model
     session.end()
 
     actual_hop = None
-    rules = session.tab_rules
+    rules = session.rules["laughter"]
     scores = [r["audio"] for r in trace]
     result = {"case": case.name, "what": case.what, "expect_open": case.expect_open, "open": bool(opens),
               "max_laughter": max(scores, default=0),
@@ -311,7 +311,7 @@ def _stats(values):
 
 def header(rules: TabRules, audio_name: str, face_name: str) -> dict:
     return {"audio_model": audio_name, "face_model": face_name, "thresholds": {"strong_audio": rules.strong_audio, "assisted_audio": rules.assisted_audio,
-                           "smile": rules.smile, "release_ratio": rules.release_ratio,
+                           "smile": rules.face_level, "release_ratio": rules.release_ratio,
                            "window_ms": rules.window_ms, "equivalent_hops": rules.equivalent_hops,
                            "target_s": rules.equivalent_hops * HOP_MS / 1000, "quiet_ms": rules.quiet_ms},
             "hop_ms": HOP_MS, "window_ms": WINDOW_MS, "chunk_ms": CHUNK_MS, "frame_offset_ms": FRAME_MS,

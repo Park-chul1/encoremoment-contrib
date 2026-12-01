@@ -1,0 +1,175 @@
+# The two versions of the app
+
+Both versions run the same server program and the same rules. They differ in their models (`--profile`,
+`server/encore_server/profiles.py`).
+
+| | `server` | `device` |
+|---|---|---|
+| Runs on | a GPU host; the PC connects to it | the user's own computer, CPU only |
+| Sound | AST fine-tuned with LoRA ([EM-11](em-11-model-comparison.md), section 8) | YAMNet with a fine-tuned head (section 7) |
+| Faces | YuNet finds them, fine-tuned ConvNeXt-Tiny scores them ([face models](face-models.md)) | MediaPipe Face Landmarker, a fine-tuned network on its numbers |
+
+Without `--profile` the server runs as before: the published YAMNet, MediaPipe's smile score and `detector-v3`'s
+levels for laughter, scream and gasp.
+
+## Reactions and rules
+
+The reactions are **laughter, scream, gasp, cheering and applause**. Shout, sigh and crying are not detected.
+
+Each reaction has its own rule. It opens
+
+- on **strong sound** alone, or
+- on **weaker sound together with its face score**, inside five seconds: three full hops (0.48 s each) of both for
+  laughter, cheering and applause, one for scream and gasp, which are over within a second.
+
+The face score is `laugh` (a smile or a laugh) for laughter, cheering and applause, and `startled` (surprised or
+scared) for scream and gasp. The strongest of up to four faces counts. A face never opens a reaction alone and never
+decides which one it is. Without a face model, or with the camera off, only strong sound opens.
+
+| Reaction | Face | `server`: strong / with face | `device`: strong / with face |
+|---|---|---|---|
+| laughter | `laugh` | 0.85 / 0.6 | 0.85 / 0.8 |
+| scream | `startled` | 0.7 / 0.35 | 0.85 / 0.7 |
+| gasp | `startled` | 0.7 / 0.5 | 0.6 / 0.4 |
+| cheering | `laugh` | 0.7 / 0.45 | 0.7 / 0.5 |
+| applause | `laugh` | 0.925 / 0.85 | 0.9 / 0.8 |
+| Face level | | `laugh` 0.42, `startled` 0.5 | `laugh` 0.795, `startled` 0.51 |
+
+## How the levels were chosen
+
+Never on the eval clips or the test people. Sound: FSD50K's dev clips, each scored by a model that never trained on it.
+Faces: the validation people.
+
+- **Strong, laughter, scream and gasp:** the level that finds most dev clips while the false opens stay within those of
+  `detector-v3` (EM-11, section 7).
+- **Strong, cheering and applause:** at most 10 % of every other group of dev clips, at most 55 false opens (today's
+  laughter), and at most 1 % of the dev everyday clips. Cheering and applause are not false for each other. *The 1 % was
+  added after the eval clips had shown applause opening on 392 of 8,281 everyday clips; the levels themselves come from
+  the dev clips.*
+- **With a face:** the lowest level with at most 2.25 times the false opens of the strong one on dev. If one face in five
+  supports wrongly, a face then adds at most a quarter. That is an assumption, not a measurement.
+- **`laugh`:** the lowest level with no more wrong faces among the validation people than MediaPipe's smile has at 0.20, and at
+  half the level (where an event is kept open) no more than at 0.10. *This rule was thought of after the test results
+  had been seen; the level uses none of the test people.* **`startled`:** the lowest level that at most 10 % of the other
+  validation clips reach.
+
+## What they find
+
+Eval clips, clean. *Found* and *other clips* (clips of any other group, everyday ones included, that reach the level;
+cheering and applause do not count against each other) are counted per clip, not replayed. The first number is strong sound alone. The second is weaker sound, as if the right face were always there: an
+upper limit for both.
+
+| Reaction | `server` found | `server` other clips | `device` found | `device` other clips |
+|---|---|---|---|---|
+| laughter (236) | 170 → 188 | 92 → 159 | 135 → 144 | 69 → 100 |
+| scream (113) | 84 → 97 | 52 → 134 | 74 → 94 | 69 → 147 |
+| gasp (43) | 32 → 35 | 90 → 195 | 27 → 34 | 164 → 411 |
+| cheering (85) | 74 → 82 | 67 → 155 | 54 → 65 | 71 → 152 |
+| applause (100) | 81 → 87 | 86 → 145 | 69 → 76 | 77 → 166 |
+
+Today's server finds 104 laughter, 78 scream and 22 gasp clips, and does not detect cheering or applause.
+
+Faces, at these levels (the four conditions together; clips of people that no model trained on):
+
+| | Found | Opened wrongly | Opened wrongly, validation |
+|---|---|---|---|
+| ConvNeXt `laugh` 0.42 | 231/256 | 426/2304 (18 %) | 216/1152 (19 %) |
+| Network `laugh` 0.795 | 139/256 | 239/2304 (10 %) | 180/1152 (16 %) |
+| MediaPipe's smile 0.20 (today) | 175/256 | 647/2304 (28 %) | 388/1152 (34 %) |
+| ConvNeXt `startled` 0.5 | 411/512 | 440/2048 (21 %) | 102/1024 (10 %) |
+| Network `startled` 0.51 | 211/512 | 296/2048 (14 %) | 101/1024 (10 %) |
+
+## Limits
+
+- **Neither face model passed the bar** set before the runs (significantly more laugh clips than today's smile at a
+  comparable level). They are used because they open wrongly less often; that was the team's choice.
+- `startled` opens wrongly twice as often (ConvNeXt) on the test people as on the validation people. The other acted
+  emotions are what it opens on, not talking or laughing.
+- Face and sound together were never measured, only each on its own. No recording of a real audience was used.
+- The levels with a face rest on the one-in-five assumption above.
+- The numbers count clips, so a clip of several events counts once. The one hop that is enough for scream and gasp was
+  set with the rules, not measured.
+- MediaPipe hardly finds a face far from the camera (1 % of the frames in the `far` condition), YuNet finds it in all.
+- The server's models were not run on a GPU host yet. On Kaggle's T4, AST
+  took 11 ms per window (there is one every 480 ms) and ConvNeXt 10 ms per frame. On two CPU threads AST needs 129 to
+  141 ms, YuNet and ConvNeXt 24 ms with one face and 71 ms with four.
+- Licences: FSD50K (some clips non-commercial), CelebA and RAVDESS (non-commercial) are not settled for use outside the
+  team.
+
+## The model files
+
+They are not in the repository. `server/tools/model_folder.py` puts a profile's folder together: it downloads the
+published files at pinned versions, takes the fine-tuned ones from the notebooks' outputs, and checks every SHA-256.
+The server checks them again at each start.
+
+| Profile | File | From |
+|---|---|---|
+| `server` | `ast/` (config, preprocessor config, weights) | Hugging Face, `MIT/ast-finetuned-audioset-10-10-0.4593` |
+| | `ast-lora.safetensors` | notebook 4, `models/` (the run with five models) |
+| | `yunet.onnx` | OpenCV Zoo |
+| | `convnext.onnx` | notebook 5, `models/` |
+| `device` | `yamnet-head/` | notebook 3, `export/yamnet-head.tar.gz` |
+| | `face_landmarker.task` | Google |
+| | `mediapipe-head.json` | notebook 6, `models/` |
+
+```sh
+.venv-server/bin/python server/tools/model_folder.py server models-server --from NOTEBOOK4 --from NOTEBOOK5
+.venv-server/bin/python server/tools/model_folder.py device models-device --from NOTEBOOK3 --from NOTEBOOK6
+```
+
+## Running the device version
+
+On the user's computer, with Python 3.12 and the environments of [server/README.md](../server/README.md) and
+[deploy/models](../deploy/models/README.md) (`requirements-yamnet.txt`, `deploy/models/requirements-face.txt`):
+
+```sh
+PYTHONPATH=server .venv-server/bin/python -m encore_server --profile device --models models-device \
+  --face-python .venv-face/bin/python
+```
+
+or inside the client:
+
+```sh
+cd client
+../.venv/bin/python -m encore_client --no-player --mic --local-server device --models ../models-device \
+  --face-python ../.venv-face/bin/python
+```
+
+Leave out `--face-python` to use sound only. Nothing leaves the computer.
+
+## Running the server version on a GPU host (RunPod)
+
+Any Linux host with an NVIDIA GPU (a T4 is enough) and Python 3.12. **The server has no login of its own: never expose
+its port.** On RunPod expose only TCP port 22 (SSH), no HTTP port, and reach the server through an SSH tunnel.
+
+1. Create a pod with a CUDA 12 image and about 20 GB of disk. Copy the repository and the model folder to it.
+2. Make the three environments:
+
+   ```sh
+   python3.12 -m venv .venv-server && .venv-server/bin/pip install -r server/requirements.txt
+   python3.12 -m venv .venv-ast && .venv-ast/bin/pip install -r server/requirements-ast.txt
+   python3.12 -m venv .venv-face && .venv-face/bin/pip install -r server/requirements-face-convnext.txt
+   ```
+
+3. Start the server. It listens on `127.0.0.1:8765` and takes the GPU for AST; ConvNeXt runs on the CPU, or on the GPU with
+   `onnxruntime-gpu`:
+
+   ```sh
+   PYTHONPATH=server .venv-server/bin/python -m encore_server --profile server --models models-server \
+     --ast-python .venv-ast/bin/python --face-python .venv-face/bin/python
+   ```
+
+   It prints the models with their digests and the levels. `nvidia-smi` should show the AST process;
+   `--ast-device cuda:0` refuses to start without a GPU instead of using the CPU.
+4. On the PC, open the tunnel and connect the client as to any server:
+
+   ```sh
+   ssh -N -L 8765:127.0.0.1:8765 USER@HOST -p PORT
+   ```
+
+Stop the pod after use. Sessions live in the server's memory; clips stay on the PC. The Compose and Kubernetes
+deployments still run the published models.
+
+## Going back
+
+Start the server without `--profile`. Nothing else has to change.

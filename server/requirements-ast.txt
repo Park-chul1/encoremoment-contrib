@@ -1,0 +1,7 @@
+# The fine-tuned AST (--profile server), in its own environment for --ast-python. The versions it was measured with;
+# PyPI's torch 2.5.1 wheel is built for CUDA 12.4.
+torch==2.5.1
+torchaudio==2.5.1
+transformers==4.46.3
+safetensors==0.4.5
+numpy==1.26.4

@@ -9,7 +9,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-COLORS = {"laughter": "#e07a1f", "scream": "#c62828", "gasp": "#1e6fd9"}
+COLORS = {"laughter": "#e07a1f", "scream": "#c62828", "gasp": "#1e6fd9", "cheering": "#2e7d32", "applause": "#7b3fb5"}
 INTENSITY = "#8a8a8a"
 SPAN_MS = 30_000
 MARGIN = (40, 12, 12, 26)  # left, top, right, bottom
@@ -134,7 +134,7 @@ class ScorePlot(QWidget):
                 xr -= 10
 
         # legend and messages
-        lx = area.right() - 300
+        lx = area.right() - 75 * (len(COLORS) + 1)
         for label, color in [*COLORS.items(), ("intensity", INTENSITY)]:
             p.setPen(QPen(QColor(color), 3))
             p.drawLine(QPointF(lx, area.top() + 8), QPointF(lx + 14, area.top() + 8))

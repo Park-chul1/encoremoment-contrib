@@ -561,7 +561,8 @@ lower its false events, but choosing them now would be choosing on the eval clip
 `1068ab4bbaac638f3b1ab93300fb31d644948c8091d6e0ef0b3dd238dc5635a7` (recomputed from the downloaded file,
 equal to `export-head.json`). The server's published YAMNet is `c59c5744e1b92942`.
 
-**Trying the final model on the server.** The server loads any folder of that form:
+**Trying the final model on the server.** `--profile device` loads it with its own levels
+([the two versions](app-versions.md)). Without a profile the server loads any folder of that form:
 `python -m encore_server --model yamnet --yamnet-path FOLDER`. Uploading the folder alone is not enough:
 
 - The levels. The fine-tuned scores are much higher than the published model's, so at today's levels the
@@ -636,10 +637,9 @@ python server/tools/em11_compare.py analyze --data DATA --bank yamnet=banks/yamn
 
 ## 8. Fine-tuning AST with LoRA (notebook 4)
 
-Status: run once, on 2026-11-30, with one model (results below). The notebook now trains the same model five times
-to choose the levels; that has not run yet. This is for a second,
-server-only version of the app (AST for sound), beside the YAMNet one. The team decided on 2026-11-26 that
-YAMNet stays the production model, so using AST on the server needs the team's agreement.
+Status: run twice on 2026-11-30, the second time with five models to choose the levels (results below). This is for a
+second, server-only version of the app (AST for sound), beside the YAMNet one. On 2026-12-01 the team agreed to both
+versions, which are in the app now ([the two versions](app-versions.md)).
 
 AST ranks reactions better than YAMNet on whole clips, but loses much of that on the server's 0.975 s windows
 (section 6: gasp AP .341 on 1 s input, .482 on whole clips). It was pretrained on 10 s. Notebook 4 adapts it to
@@ -729,6 +729,28 @@ Median delay 1.26, 0.83 and 0.46 s.
 - **`yamnet-head` of that run is not the final one.** Both outputs of notebook 3 were attached and the notebook took the
   first run's (the average of five fold models). The comparison with the server today is not affected, the one with
   `yamnet-head` is. The notebook now uses only scores of notebook 3's final model, and stops if there are none.
+
+### Results of the second run (five models, levels from all dev clips)
+
+Run on 2026-11-30 with the code of `7f8fc32`. The model is the first run's; the four others only gave the levels (all
+2 790 dev clips, each scored by the model that never trained on it). Ranking is therefore the first run's table. Eval clips,
+clean, through `ServerSession`, at detector-v3's false-open budget:
+
+| | Level | Found today | Found | Only it / only today | p | False events today | False events | Over playback today | Over playback |
+|---|---|---|---|---|---|---|---|---|---|
+| laughter | 0.85 | 104/236 (44 %) | 170/236 (72 %) | +70 / −4 | < .0001 | 98 | **104** | 224/944 (24 %) | 556/944 (59 %) |
+| scream | 0.7 | 78/113 (69 %) | 84/113 (74 %) | +14 / −8 | .29 | 113 | 37 | 121/452 (27 %) | 265/452 (59 %) |
+| gasp | 0.7 | 22/43 (51 %) | 32/43 (74 %) | +14 / −4 | .03 | 215 | 100 | 30/172 (17 %) | 97/172 (56 %) |
+
+Median delay 0.96, 0.76 and 0.46 s. Events of any of the six reactions on everyday sounds: 7.6 per hour (today's levels:
+13.6); on breath and cough 56 against 132; on speech 38 against 29, of which laughter 25 against 6.
+
+- **It misses the bar by one condition.** Significantly more laughter, no fewer screams and gasps, fewer false screams and
+  gasps, but 104 false laughter events against 98. The team uses it nevertheless (2026-12-01).
+- The five models' training differs in one source: the kept one had VocalSound from the 44.1 kHz copy (every speaker), the
+  four others from the authors' 16 kHz archive (its training part), the same number of clips.
+- At the dev levels for the candidates it finds 66 of 85 cheering clips (YAMNet 44) and 48 of 100 applause clips
+  (YAMNet 58). The app's levels for these two are others ([the two versions](app-versions.md)).
 
 **Limits.**
 

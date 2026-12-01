@@ -27,7 +27,7 @@ const signal = (message, state = "") => {
   $("signal").textContent = message;
   $("signal").dataset.state = state;
 };
-const reactionName = type => ({laughter:"웃음", scream:"비명", gasp:"놀람"}[type] || type);
+const reactionName = type => ({laughter:"웃음", scream:"비명", gasp:"놀람", cheering:"환호", applause:"박수"}[type] || type);
 
 async function showClip(autoplay = false) {
   const token = ++selection;
@@ -190,7 +190,10 @@ $("start").onclick = async () => {
         }
         peakLaughter = Math.max(peakLaughter, msg.laughter);
         if (msg.smile != null) peakSmile = Math.max(peakSmile ?? 0, msg.smile);
-        $("scores").textContent = `분석 ${windows}회 · 웃음소리 ${msg.laughter.toFixed(2)} · 미소 ${msg.smile?.toFixed(2) ?? "얼굴 점수 없음"}`;
+        const others = Object.entries(msg.scores ?? {}).filter(([type]) => type !== "laughter")
+          .map(([type, score]) => ` · ${reactionName(type)} ${score.toFixed(2)}`).join("");
+        const startled = msg.faces?.startled == null ? "" : ` · 놀란 표정 ${msg.faces.startled.toFixed(2)}`;
+        $("scores").textContent = `분석 ${windows}회 · 웃음소리 ${msg.laughter.toFixed(2)} · 미소 ${msg.smile?.toFixed(2) ?? "얼굴 점수 없음"}${startled}${others}`;
         $("peaks").textContent = `세션 최고값 · 웃음소리 ${peakLaughter.toFixed(2)} · 미소 ${peakSmile?.toFixed(2) ?? "미검출"}`;
         if (msg.target_seconds != null) {
           const hold = msg.quiet_elapsed_ms > 0

@@ -180,6 +180,6 @@ class PairedDemo(unittest.TestCase):
             self.control("camera", False, 2)
             release.set()
             self.session._collect_face(grace=1)
-            self.assertFalse(self.session.smiles)
+            self.assertFalse(self.session.faces)
         finally:
             release.set()

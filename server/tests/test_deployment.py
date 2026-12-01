@@ -101,3 +101,6 @@ asyncio.run(_serve(App(), SimpleNamespace(host="127.0.0.1", port=0, unix_socket=
         face.ready = False
         self.assertEqual(asyncio.run(app.check_path(conn, request)), HTTPStatus.SERVICE_UNAVAILABLE)
         self.assertEqual(asyncio.run(app.check_path(conn, live)), HTTPStatus.SERVICE_UNAVAILABLE)
+        face.ready, app.model.ready = True, False  # a sound model in its own process that died
+        self.assertEqual(asyncio.run(app.check_path(conn, request)), HTTPStatus.SERVICE_UNAVAILABLE)
+        self.assertEqual(asyncio.run(app.check_path(conn, live)), HTTPStatus.SERVICE_UNAVAILABLE)

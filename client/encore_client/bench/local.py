@@ -99,19 +99,25 @@ class Models:
 class LocalServer:
     """A session server on a free local port, run on a background thread."""
 
-    def __init__(self, model, triggers: dict[str, float]) -> None:
+    def __init__(self, model, triggers: dict[str, float] | None = None, *, profile=None, face_model=None) -> None:
+        """Trigger levels, or a profile (encore_server.profiles) with its levels and, given a face model, its rules."""
         import_server()
         from encore_server.detector import DetectorConfig
         from encore_server.server import EncoreServer, serve_in_thread
 
-        default = DetectorConfig()
-        name = default.name
-        if triggers != default.trigger:  # results from other thresholds must not carry the default name
-            name = "bench " + " ".join(f"{k}={v:.2f}" for k, v in sorted(triggers.items()))
-        self.config = DetectorConfig(name=name, trigger=dict(triggers))
-        self.model_name = model.name
+        if profile is not None:
+            self.config = profile.config
+        else:
+            default = DetectorConfig()
+            name = default.name
+            if triggers != default.trigger:  # results from other thresholds must not carry the default name
+                name = "bench " + " ".join(f"{k}={v:.2f}" for k, v in sorted(triggers.items()))
+            self.config = DetectorConfig(name=name, trigger=dict(triggers))
+        self.model_name = model.name + (f" + {face_model.name}" if face_model is not None else "")
+        self._face_model = face_model
         self._frames: queue.SimpleQueue = queue.SimpleQueue()
-        self.app = EncoreServer(model, self.config, on_frame=lambda sid, f: self._frames.put((sid, f)))
+        self.app = EncoreServer(model, self.config, face_model=face_model, rules=profile.rules() if profile else None,
+                                on_frame=lambda sid, f: self._frames.put((sid, f)))
         self.url, self._stop = serve_in_thread(self.app)
 
     def frames(self, session_id: str) -> list:
@@ -130,6 +136,8 @@ class LocalServer:
 
     def stop(self) -> None:
         self._stop()
+        if self._face_model is not None:
+            self._face_model.close()
 
 
 def prepare_audio(path: Path, workdir: Path) -> Path:

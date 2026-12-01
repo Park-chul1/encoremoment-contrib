@@ -282,16 +282,13 @@ class _ReplayClock:
 
 @contextmanager
 def replaying():
-    """Inside this block the detector tracks all six reactions (analysis only) and run_stream's
-    clock is the replay clock; both are put back afterwards."""
-    import encore_server.detector as detector
-
-    reactions, clock = detector.REACTIONS, em11.time
-    detector.REACTIONS, em11.time = core.REACTIONS, _ReplayClock
+    """Inside this block run_stream's clock is the replay clock; it is put back afterwards."""
+    clock = em11.time
+    em11.time = _ReplayClock
     try:
         yield
     finally:
-        detector.REACTIONS, em11.time = reactions, clock
+        em11.time = clock
 
 
 _JOBS: dict = {}  # filled before the worker processes fork
