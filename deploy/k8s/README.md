@@ -32,6 +32,27 @@ curl -fsS http://127.0.0.1:8876/readyz
 kubectl -n "$ENCORE_NS" get pods -l app=encore-server -o jsonpath='{.items[0].status.containerStatuses[0].imageID}'
 ```
 
+## Fine-tuned V1 profile
+
+Use the `encoremoment-server:v1` [Compose image and model folder](../README.md#run-the-fine-tuned-v1-profile-on-a-gpu). Load the image on the GPU node or substitute its registry digest. These manifests use one GPU for AST and CPU inference for the face model. The optional history overlay reads the pre-migrated PostgreSQL DSN from the same Secret described below.
+
+Stage the assembled folder in its own versioned directory. For example, `ENCORE_V1_RELEASE=em11-server-v1` names the notebook 4 + 5 model set. Use a new release directory for new weights; the server verifies the hashes recorded in its profile. In the staging Pod setup above, set `ENCORE_NS`, apply the PVC and staging Pod and wait for the Pod to be ready. Then run the following commands in place of the baseline manifest and `models/` copy:
+
+```sh
+export ENCORE_V1_RELEASE=em11-server-v1
+kubectl -n "$ENCORE_NS" exec encore-stage-models -- mkdir "/bundle/$ENCORE_V1_RELEASE"
+tar -C "$ENCORE_MODEL_BUNDLE" -cf - . | \
+  kubectl -n "$ENCORE_NS" exec -i encore-stage-models -- tar -xf - -C "/bundle/$ENCORE_V1_RELEASE"
+kubectl -n "$ENCORE_NS" delete pod encore-stage-models --wait
+kubectl -n "$ENCORE_NS" create configmap encore-v1-release \
+  --from-literal="directory=$ENCORE_V1_RELEASE" --dry-run=client -o yaml | kubectl -n "$ENCORE_NS" apply -f -
+kubectl -n "$ENCORE_NS" apply -k deploy/k8s-v1
+kubectl -n "$ENCORE_NS" rollout status deployment/encore-server --timeout=4m
+kubectl -n "$ENCORE_NS" port-forward svc/encore-server 8876:8765
+```
+
+Use `deploy/k8s-v1-history` in the apply command for persistent FINAL metadata. After changing the ConfigMap for an existing Deployment, restart the Deployment to select the new release. Run the [V1 smoke command](../README.md#run-the-fine-tuned-v1-profile-on-a-gpu) in another terminal.
+
 ## Record the outcome
 
 | Check | Observation to record |

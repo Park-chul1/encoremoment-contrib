@@ -177,8 +177,7 @@ its port.** On RunPod expose only TCP port 22 (SSH), no HTTP port, and reach the
    PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --server ws://127.0.0.1:8765 --no-player --mic
    ```
 
-Stop the pod after use. Sessions live in the server's memory; clips stay on the PC. The Compose and Kubernetes
-deployments still run the published models.
+Stop the pod after use. Sessions live in the server's memory; clips stay on the PC. To run this profile in containers, use the [Compose V1 GPU override](../deploy/README.md#run-the-fine-tuned-v1-profile-on-a-gpu) or the [Kubernetes V1 overlay](../deploy/k8s/README.md#fine-tuned-v1-profile).
 
 ## Going back
 

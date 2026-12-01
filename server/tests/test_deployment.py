@@ -50,6 +50,25 @@ class DeploymentTests(unittest.TestCase):
             (root / "models/tfhub/v1/saved_model.pb").write_bytes(b"changed")
             self.assertNotEqual(start().returncode, 0)
 
+    def test_v1_entrypoint_selects_both_workers_and_the_requested_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            python = Path(folder) / "python"
+            python.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            python.chmod(0o755)
+            env = os.environ | {"PATH": f"{folder}:{os.environ['PATH']}", "ENCORE_MODEL": "server",
+                                "ENCORE_BUNDLE_DIR": "/bundle with spaces", "ENCORE_HISTORY": "1"}
+            for gpu, device in (("1", "cuda:0"), ("0", "auto")):
+                with self.subTest(gpu=gpu):
+                    started = subprocess.run(["sh", str(ROOT / "deploy/start-server.sh")],
+                                             env=env | {"ENCORE_REQUIRE_GPU": gpu}, capture_output=True,
+                                             check=True, text=True, timeout=5)
+                    self.assertEqual(started.stdout.splitlines(), [
+                        "-m", "encore_server", "--host", "0.0.0.0", "--port", "8765",
+                        "--profile", "server", "--models", "/bundle with spaces",
+                        "--ast-python", "/opt/ast/bin/python", "--ast-device", device,
+                        "--face-python", "/opt/face/bin/python", "--record-history",
+                    ])
+
     @unittest.skipIf(sys.platform == "win32", "POSIX container termination")
     def test_sigterm_allows_async_drain(self):
         program = """
