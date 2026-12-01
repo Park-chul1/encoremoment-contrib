@@ -5,6 +5,7 @@ Two notebooks train and test what the app's camera could add to the sound:
 | | Server version | On-device version |
 |---|---|---|
 | Notebook | 5, `server/tools/kaggle/em-face-convnext.ipynb` (GPU) | 6, `server/tools/kaggle/em-face-mediapipe.ipynb` (CPU) |
+| On Kaggle | [convnext-finetuning](https://www.kaggle.com/code/skydish/convnext-finetuning) | [mediapipe-finetuning](https://www.kaggle.com/code/skydish/mediapipe-finetuning) |
 | Faces found by | YuNet (MIT) | MediaPipe Face Landmarker, as published |
 | Scores from | ConvNeXt-Tiny on 112 px face crops, every layer trained | a network of 1,858 weights on the Landmarker's numbers |
 | File to keep | `models/convnext.onnx` (about 110 MB) | `models/mediapipe-head.json` (a few dozen KB) |
