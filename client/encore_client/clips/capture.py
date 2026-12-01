@@ -29,10 +29,15 @@ class GstCamera:
         if source is None:
             raise RuntimeError("No camera capture backend for this platform")
         Gst = self.Gst = gst()
+        # avfvideosrc (macOS) offers GL memory when it can; decodebin passes that
+        # through and videoconvert cannot take it (not-linked). Its frames are
+        # already raw, so ask for system-memory raw video instead of decodebin.
+        # v4l2src may deliver MJPEG and keeps decodebin.
+        decode = "video/x-raw" if source == "avfvideosrc" else "decodebin"
         # Both branches share this camera and clock. Only the small RGB branch
         # drops stale samples. Dropping encoded buffers would damage a fragment.
         self.pipeline = Gst.parse_launch(
-            f"{source} name=camera ! decodebin ! videoconvert ! videoscale ! "
+            f"{source} name=camera ! {decode} ! videoconvert ! videoscale ! "
             "videorate drop-only=true max-rate=10 ! "
             "video/x-raw,format=I420,width=640,height=360,framerate=(fraction)[1/1,10/1] ! tee name=t "
             "t. ! queue ! vp8enc deadline=1 keyframe-max-dist=10 target-bitrate=600000 ! "
