@@ -1,16 +1,12 @@
-![Encore Moment automatically saves audience reactions, including the 15 seconds before and 10 seconds after a laugh.](docs/images/encore-moment-banner.png)
-
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#tradeoffs">V1 vs V2</a></p>
-
-<p align="center">CSE406 Software Engineering · Group Encore · Hanyang University · with LG Electronics</p>
-
----
+<img src="docs/images/encore-moment-banner.png" width="100%" alt="Encore Moment. Too late to hit record? No. The last 15 seconds are already in the clip.">
 
 <a id="what-it-does"></a>
 
 ## 💁🏻‍♂️ What It Does
 
 Encore Moment is a desktop app that watches the audience, not the screen. While people watch something together, it listens to the room microphone and looks at the audience camera. When someone **laughs, screams, gasps, cheers, or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
+
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#tradeoffs">V1 vs V2</a></p>
 
 ### Why we built it
 
@@ -381,3 +377,6 @@ One-week sprints planned in **Jira**, discussed in **Slack**, merged through **G
 | Raw media upload | WebP + Opus (−82% vs JPEG + PCM), or none (V2) |
 
 </details>
+
+
+<p align="center">CSE406 Software Engineering · Group Encore · Hanyang University · with LG Electronics</p>
