@@ -1,12 +1,13 @@
 # Encore Moment for LG Smart TVs and LG CLOiD
 
+<img src="docs/images/encore-moment-banner.webp" width="100%" alt="Encore Moment. Too late to hit record? Got the last 15s. An opera patron calls for an encore.">
+
 A laugh in front of the TV. A cheer around a family game. Encore Moment turns either reaction into a highlight, starting 15 seconds before it happens.
 
 **Ready for LG API integration.** LG appliance compute and network budgets guided two working capture modes. The on-device path saved playable clips on a PC CPU at 10 and 25 fps with zero dropped audio chunks in our tests. The server-assisted path reduced a 12-second test upload from 4.54 MB to 97 KB and preserved the laughter event. [Device tests](#on-device) · [Traffic measurements](#traffic)
 
 With access to LG’s device APIs, the team can begin integration immediately: connect camera and microphone input, wire up local clip storage, then validate playback and latency on the target hardware.
 
-<img src="docs/images/encore-moment-banner.webp" width="100%" alt="Encore Moment. Too late to hit record? Got the last 15s. An opera patron calls for an encore.">
 
 <a id="what-it-does"></a>
 
