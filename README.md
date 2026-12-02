@@ -1,4 +1,4 @@
-<img src="docs/images/encore-moment-banner.png" width="100%" alt="Encore Moment. Too late to hit record? No. The last 15 seconds are already in the clip.">
+<img src="docs/images/encore-moment-banner.webp" width="100%" alt="Encore Moment. Too late to hit record? Got the last 15s. An opera patron calls for an encore.">
 
 <a id="what-it-does"></a>
 
@@ -11,7 +11,7 @@ Encore Moment is a desktop app that watches the audience, not the screen. While 
 ### Why we built it
 
 <p align="center">
-  <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="480" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
+  <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="160" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
   <em>By the time you hit record, the moment’s already over.</em>
 </p>
 
