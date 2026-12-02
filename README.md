@@ -59,12 +59,15 @@ flowchart LR
         v2r -->|event_update| sess
         sess --> evt -->|capture window| clip
     end
-    subgraph POD["V1 · RunPod GPU Pod · RTX 4000 Ada"]
-        rx["websockets receiver"] --> ast["AST + LoRA · GPU<br/>≈87 M params"] & face["YuNet + ConvNeXt-Tiny<br/>CPU · 110 MB"]
-        ast & face --> rules["EM-11 reaction rules"]
-        rules -.->|"FINAL, if history is on"| db[("SQLite outbox → PostgreSQL<br/>Amazon RDS optional")]
+    subgraph AWS["V1 · AWS Seoul · EC2 g4dn.xlarge (NVIDIA T4) · K3s"]
+        rx["Session server pod<br/>websockets · fusion · cursors"] -->|score jobs| q[("Redis Streams")]
+        q --> wk["Inference worker pod · GPU<br/>AST + LoRA ≈87 M params<br/>YuNet + ConvNeXt-Tiny 110 MB"]
+        wk -->|scores| q
+        q --> rules["EM-11 reaction rules<br/>in the session server"]
     end
-    sess ==>|"WebP + Opus · 64.7 kbps · SSH tunnel"| rx
+    db[("Amazon RDS PostgreSQL<br/>private subnet · verified TLS<br/>FINAL metadata only")]
+    rules -.->|"FINAL via SQLite outbox"| db
+    sess ==>|"WebP + Opus · 64.7 kbps · SSM port forwarding"| rx
     rules -->|"event_update JSON only"| sess
 
     classDef compress fill:#FFF4D6,stroke:#E0A100,stroke-width:3px,color:#3D2E00
@@ -72,7 +75,7 @@ flowchart LR
     classDef remote fill:#EAF0FD,stroke:#2457C5,color:#102A5C
     class cmp compress
     class v2rx,v2a,v2f,v2r local
-    class rx,ast,face,rules remote
+    class rx,q,wk,rules,db remote
 ```
 
 **Two paths leave the camera.** The **recording path** stays on the PC at clip quality. The **analysis path** is shrunk to 320×180 frames and 16 kHz mono audio, then compressed (V1) or passed over loopback (V2). The detector never returns media, only events: an ID, a phase, the reaction, its intensity, and capture timestamps.
@@ -83,7 +86,9 @@ flowchart LR
 |---|---|---|
 | Viewer's PC | WebM files + JSON clip index | The clips and their status |
 | Viewer's PC | `sessions.sqlite3` (`session_log`) | Session, controls, every event revision (OPEN, UPDATE, FINAL) |
-| V1 server, optional | SQLite outbox → PostgreSQL `reaction_events` | One row per finalized event. **No audience media** |
+| V1 server | SQLite outbox → Amazon RDS PostgreSQL `reaction_events` | One row per finalized event. **No audience media** |
+
+**Where V1 runs.** One CloudFormation stack in Seoul (`ap-northeast-2`) holds a `g4dn.xlarge` GPU instance running K3s, a private RDS PostgreSQL instance, Secrets Manager passwords and a private S3 bucket for releases. The instance accepts no inbound traffic: deployment and the laptop's connection both go through AWS Systems Manager (SSM). Inside K3s the session server keeps session order, fusion and FINAL commits, and hands each scoring job to a GPU worker through Redis Streams. [AWS deployment guide](deploy/aws-v1/README.md)
 
 [Architecture guide (Korean)](docs/diagrams/architecture-guide.ko.md) · [V1](docs/diagrams/v1.png) · [V2](docs/diagrams/v2.png) · [Deployment](docs/diagrams/deployment.png) · [draw.io source](docs/diagrams/encore-moment.drawio) · [Message contract](contracts/README.md)
 
@@ -94,7 +99,6 @@ flowchart LR
 ## 🧠 What Fine-tuning Bought Us
 
 We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe's smile score** for faces. They found fewer than half of the laughs and could not detect cheering or applause at all. We trained four models in **Kaggle Notebooks** on public datasets, then measured each on held-out clips and people exactly as the server runs them.
-[Team architecture PDF (한국어)](docs/diagrams/Encore_Moment_Team_Architecture.pdf) · [Diagram guide (한국어)](docs/diagrams/architecture-guide.ko.md) · [V1 image](docs/diagrams/v1.png) · [V2 image](docs/diagrams/v2.png) · [Deployment image](docs/diagrams/deployment.png) · [Editable draw.io source](docs/diagrams/encore-moment.drawio)
 
 | Version · input | Training data | What we trained | Kaggle notebook |
 |---|---|---|---|
@@ -157,13 +161,6 @@ xychart-beta
 - **What it cost:** the face detector found a face in 18 of 23 windows instead of 23. That is why Q87 is the default and Q80/Q75 are opt-in: the smaller files are measured, but their effect on expression accuracy is not.
 - Codecs are negotiated independently, so a peer without WebP or Opus falls back to JPEG/RGB or PCM instead of failing.
 - Per-hour figures scale the fixed-portrait test; a moving scene measured 124,976 B per 12 s at Q87 (≈37 MB/h). Byte totals are WebSocket payloads only (no TCP/TLS framing or control messages). [Upload study](docs/v1-upload-quality.md)
-| Path | Evidence | Remaining demonstration |
-|---|---|---|
-| V1 remote inference | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Run the presentation laptop's camera and mic through its SSH tunnel and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
-| V2 on-device inference | Both Kaggle exports and the public Face Landmarker matched the expected hashes. At both 10 and 25 fps, a fixed face and recorded laugh produced one ready VP8/Opus WebM covering a full 30 s, three SQLite revisions, face detection in 87/87 windows and zero audio drops. A separate 1 s camera outage remained visible after the cadence fix. | Verify the presentation webcam and microphone. GStreamer decoded both tracks. The FFmpeg 8.0.1 end-of-file Opus warning also appeared on a control WebM. See the [test results and Kaggle sources](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01). |
-| PC storage | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite. One event produced OPEN, UPDATE and FINAL at cursors 1, 2 and 3. | The desktop journal is in main through [PR #88](https://github.com/SWE-encore/encoremoment/pull/88). `--log PATH` also records a JSON Lines trace. |
-| Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | The RunPod demo ran with history disabled. Configure the PostgreSQL connection and enable `--record-history` to retain FINALs there. |
-| Deployment | The verified RunPod service used three Python environments and a 50 GB volume. Team `main` contains Docker Compose and Kubernetes definitions. | The fine-tuned V1 container overlays were checked in the integration build. A live GPU Kubernetes rollout is pending. |
 
 ---
 
@@ -196,7 +193,7 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 
 ## ⚖️ V1 vs V2: What We Gave Up for What
 
-| | **V1 · Server (RunPod GPU)** | **V2 · On-device (CPU)** | V2 relative to V1 |
+| | **V1 · Server (AWS EC2 GPU)** | **V2 · On-device (CPU)** | V2 relative to V1 |
 |---|---|---|---|
 | Sound recall, five reactions | **76.4%** (441/577) | 62.2% (359/577) | **−14.2 pp** (−82 clips) |
 | Laughter recall | **72%** | 57% | −15 pp |
@@ -205,7 +202,7 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 | Upload while watching | 64.7 kbps, ≈29 MB/h | **0 B** | **−100%** |
 | Audience data leaving the home | Compressed samples (no recordings) | **None** | Strongest privacy |
 | Works offline | No | **Yes** | |
-| Running cost | GPU Pod per session host | **None** | |
+| Running cost | One GPU instance (`g4dn.xlarge`) + a small RDS instance | **None** | |
 | Model update | Swap files on the server once | Ship to every device | V1 easier |
 | Fits LG TV / CLOiD | No | **Designed to** (not yet ported) | |
 
@@ -235,14 +232,29 @@ Each row was a real fork in the project. The linked documents keep the measureme
 
 ## ✅ Verification · 2026-12-01
 
+The V1 figures below were measured on our earlier GPU host, a RunPod Pod with an RTX 4000 Ada, before V1 moved to AWS. They will be replaced with measurements from the AWS deployment.
+
 | Area | Result |
 |---|---|
-| V1 · RunPod | Team AST LoRA and ConvNeXt weights passed checksum checks on an RTX 4000 Ada. `/livez` and `/readyz` returned HTTP 200. A recorded laugh produced OPEN → UPDATE → FINAL inside the Pod; reconnect replay returned one final event. Median server inference at Q87: sound 13.5 ms, face 46.2 ms |
+| V1 · RunPod (earlier GPU host) | Team AST LoRA and ConvNeXt weights passed checksum checks on an RTX 4000 Ada. `/livez` and `/readyz` returned HTTP 200. A recorded laugh produced OPEN → UPDATE → FINAL inside the Pod; reconnect replay returned one final event. Median server inference at Q87: sound 13.5 ms, face 46.2 ms |
 | V2 · on-device | Both team weights and Face Landmarker matched their SHA-256. At 10 and 25 fps each 30-second run had faces in 87/87 windows, zero dropped audio, three SQLite revisions, and a ready WebM that decoded |
 | Storage | PostgreSQL 18.6 held one FINAL row whose JSON exactly matched the PC's SQLite FINAL |
 | Tests | 375 client tests passed, 2 skipped. CI: `Client integration` and `Server deployment smoke` on Ubuntu |
 
-**Known limits.** Sound and face were evaluated separately, not together on a real audience. The full presentation path (laptop camera → SSH tunnel → RunPod → local WebM) is the remaining end-to-end demonstration. Compose and Kubernetes configurations render, but no live GPU Kubernetes rollout was performed. V2 has not been ported to LG hardware. Per-requirement status: [R1–R11 acceptance record](docs/em-28-acceptance.md).
+**Known limits.** Sound and face were evaluated separately, not together on a real audience. The figures above for V1 come from RunPod, not yet from the AWS deployment. V2 has not been ported to LG hardware. Per-requirement status: [R1–R11 acceptance record](docs/em-28-acceptance.md).
+
+<details>
+<summary>Evidence for each runtime path (2026-12-01)</summary>
+
+| Path | Evidence | Remaining demonstration |
+|---|---|---|
+| V1 remote inference (RunPod) | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Repeat on the AWS deployment from the presentation laptop through SSM and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
+| V2 on-device inference | Both Kaggle exports and the public Face Landmarker matched the expected hashes. At both 10 and 25 fps, a fixed face and recorded laugh produced one ready VP8/Opus WebM covering a full 30 s, three SQLite revisions, face detection in 87/87 windows and zero audio drops. A separate 1 s camera outage remained visible after the cadence fix. | Verify the presentation webcam and microphone. GStreamer decoded both tracks. The FFmpeg 8.0.1 end-of-file Opus warning also appeared on a control WebM. See the [test results and Kaggle sources](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01). |
+| PC storage | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite. One event produced OPEN, UPDATE and FINAL at cursors 1, 2 and 3. | The desktop journal is in main through [PR #88](https://github.com/SWE-encore/encoremoment/pull/88). `--log PATH` also records a JSON Lines trace. |
+| Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | On AWS, history is on: each rollout's smoke test reads its FINAL back from RDS over verified TLS (`deploy/aws-v1/verify.py`). |
+| Deployment | The RunPod service used three Python environments and a 50 GB volume. V1 now deploys to AWS with CloudFormation, K3s, Redis Streams and RDS ([PR #93](https://github.com/SWE-encore/encoremoment/pull/93)). | Record the AWS rollout's health probes, inference times and RDS FINAL here. |
+
+</details>
 
 ---
 
@@ -272,12 +284,12 @@ cd client && ../.venv/bin/python -m encore_client --demo
 PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --local-server device \
   --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
 
-# V1 · remote GPU: start the server on RunPod (docs/app-versions.md), then tunnel to it
-ssh -N -L 8765:127.0.0.1:8765 -p "$SSH_PORT" "$SSH_USER@$SSH_HOST"
+# V1 · AWS GPU: deploy once (deploy/aws-v1/README.md), forward the server's port, then connect
+#   (keep the port forward from "Connect the desktop app" in deploy/aws-v1/README.md running)
 PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765
 ```
 
-Enable the camera in the app for face inference and clip recording. The V1 server has no login of its own: reach it only through the SSH tunnel, never expose its port.
+Enable the camera in the app for face inference and clip recording. The V1 server has no login of its own: the GPU instance has no inbound ports, so reach it only through SSM port forwarding and never expose its port.
 
 <details>
 <summary>Windows, headless and bench options</summary>
@@ -318,6 +330,8 @@ server/encore_server/
 server/tools/kaggle/                    training notebooks 1–6
 server/tools/model_folder.py            assembles a model folder and checks SHA-256
 contracts/                              message schema, fixtures, clip-window reference rules
+server/encore_server/score_queue.py     Redis Streams scoring jobs for the V1 GPU worker
+deploy/aws-v1/                          AWS stack, rollout over SSM, RDS check
 deploy/                                 Docker Compose, Kubernetes, smoke test
 docs/                                   studies, acceptance record, diagrams
 documents/                              course submission sources and PDFs
@@ -331,7 +345,8 @@ client/tab-demo/                        Chrome tab prototype (labelled prototype
 | Topic | Document |
 |---|---|
 | Runtime data flow and model sources | [docs/desktop-runtime.md](docs/desktop-runtime.md) |
-| V1/V2 profiles, thresholds, RunPod setup | [docs/app-versions.md](docs/app-versions.md) |
+| V1/V2 profiles and thresholds | [docs/app-versions.md](docs/app-versions.md) |
+| V1 on AWS (EC2, K3s, Redis Streams, RDS) | [deploy/aws-v1/README.md](deploy/aws-v1/README.md) |
 | Audio model study and fine-tuning | [docs/em-11-model-comparison.md](docs/em-11-model-comparison.md) |
 | Face model study | [docs/face-models.md](docs/face-models.md) |
 | Upload size and image quality | [docs/v1-upload-quality.md](docs/v1-upload-quality.md) |
@@ -357,7 +372,7 @@ All members: Department of Information Systems, Hanyang University.
 
 [![Encore Moment’s one-week sprint from Jira planning through GitHub review, with the team's Slack channels, developer workstations and Tailscale access to AWS EC2.](docs/images/team-workflow.webp)](docs/images/team-workflow.webp)
 
-One-week sprints planned in **Jira**, discussed in **Slack**, merged through **GitHub** pull requests reviewed by a teammate with CI passing. Compute: Kaggle for training, RunPod for GPU inference, an AWS EC2 development host over Tailscale. Documentation in English; discussion and reviews in Korean.
+One-week sprints planned in **Jira**, discussed in **Slack**, merged through **GitHub** pull requests reviewed by a teammate with CI passing. Compute: Kaggle for training, AWS for V1 GPU inference and event history (RunPod for the first GPU tests), an AWS EC2 development host over Tailscale. Documentation in English; discussion and reviews in Korean.
 
 <details>
 <summary>Original Submission B design</summary>
@@ -366,10 +381,10 @@ One-week sprints planned in **Jira**, discussed in **Slack**, merged through **G
 
 | Submission B | Final |
 |---|---|
-| FastAPI → Redis Streams → inference worker | `asyncio` + `websockets` session server calling workers in the same unit |
+| FastAPI → Redis Streams → inference worker | `asyncio` + `websockets` session server → Redis Streams → GPU inference worker (V1 on AWS) |
 | Published YAMNet + MediaPipe on the server | Fine-tuned AST + ConvNeXt on a GPU (V1); fine-tuned YAMNet + MediaPipe heads on the PC (V2) |
 | Laughter, scream, gasp | + cheering, applause |
-| Docker Compose on EC2, then Kubernetes | Ran on RunPod; Compose and Kubernetes configurations in `deploy/` |
+| Docker Compose on EC2, then Kubernetes | K3s on one EC2 GPU instance with Amazon RDS (first tested on RunPod); Compose and Kubernetes configurations in `deploy/` |
 | Raw media upload | WebP + Opus (−82% vs JPEG + PCM), or none (V2) |
 
 </details>

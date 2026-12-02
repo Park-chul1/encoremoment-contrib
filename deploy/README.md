@@ -1,5 +1,7 @@
 # Run the session server with Compose
 
+> **The team's V1 deployment is on AWS:** one EC2 GPU instance with K3s, Redis Streams and Amazon RDS. See [aws-v1/README.md](aws-v1/README.md). This page covers Compose for local and single-host runs.
+
 Use Docker Engine with Compose v2 or later on the server, and the Python environment from the [PC client setup](../client/README.md) on the PC. The examples run from the repository root. The container listens on host loopback port 8876 by default, leaving the usual prototype port 8765 available. Set `ENCORE_PORT` to another unused port if needed.
 
 ## First run with a fixture

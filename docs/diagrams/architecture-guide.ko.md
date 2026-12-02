@@ -15,10 +15,10 @@
 | 위치·역할 | 원본에 표시한 설계 | 현재 구현에서 찾을 곳 |
 |---|---|---|
 | PC의 센서·버퍼·클립 | Qt for Python(PySide6), 카메라·마이크, GStreamer 롤링 버퍼, FFmpeg 내보내기, SQLite 클립 인덱스 | 1·2절. 기본 WebM은 GStreamer가 만들고 FFmpeg는 선택한 클립을 MP4로 내보낸다. 저장된 클립 목록은 JSON, 세션·이벤트 수신 로그는 클라이언트 SQLite다. |
-| 서버 수신·작업 전달 | FastAPI WebSocket → Redis Streams 추론 작업 큐 | 1절. 실행 중인 V1의 수신기는 Python `asyncio`와 `websockets`다. 세션 서버가 같은 배포 단위 안의 추론 워커를 호출한다. |
+| 서버 수신·작업 전달 | FastAPI WebSocket → Redis Streams 추론 작업 큐 | 1절·4.1절. V1의 수신기는 Python `asyncio`와 `websockets`다. AWS 배포에서는 세션 서버가 점수 계산 작업을 **Redis Streams**에 넣고, GPU 추론 워커 Pod가 꺼내 처리한다(`server/encore_server/score_queue.py`). |
 | 반응 감지·반환 | TensorFlow·YAMNet과 MediaPipe Face Landmarker → 웃음·비명·헉 소리 → OPEN·UPDATE·FINAL | 1~3절. V1은 AST+LoRA와 YuNet+ConvNeXt, V2는 YAMNet과 MediaPipe 기반 분류기를 쓴다. 두 버전 모두 웃음·비명·헉 소리·환호·박수 신호를 동일한 이벤트 형식으로 전달한다. |
-| 서버 이력 | PostgreSQL 이벤트 기록, 선택적 Amazon RDS for PostgreSQL에 FINAL 메타데이터 | 4.1·4.2절. 서버 이력을 켜면 SQLite 전송 대기열을 거쳐 PostgreSQL에 FINAL 한 건을 남긴다. 이번 RunPod 검증에서는 서버 이력을 껐다. |
-| 배포 | 초기 목표는 Amazon EC2의 Docker Compose, 클러스터 목표는 Kubernetes | 4절. RunPod GPU Pod에서 직접 실행한 경로와 Docker Compose·Kubernetes 구성의 검증 범위를 각각 표시했다. |
+| 서버 이력 | PostgreSQL 이벤트 기록, 선택적 Amazon RDS for PostgreSQL에 FINAL 메타데이터 | 4.1·4.3절. 서버 이력을 켜면 SQLite 전송 대기열을 거쳐 PostgreSQL에 FINAL 한 건을 남긴다. AWS 배포는 이력을 켜고 비공개 Amazon RDS for PostgreSQL에 기록한다. 이전 RunPod 검증에서는 서버 이력을 껐다. |
+| 배포 | 초기 목표는 Amazon EC2의 Docker Compose, 클러스터 목표는 Kubernetes | 4절. **현재 V1은 AWS EC2 GPU 인스턴스 위의 K3s**에서 동작한다(4.1절). 처음 GPU 시험을 한 RunPod 경로(4.2절)와 Docker Compose·Kubernetes 구성(4.3절)도 함께 표시했다. |
 
 ### 현재 V1 · 한 이벤트가 클립이 되는 순서
 
@@ -26,7 +26,7 @@
 sequenceDiagram
     participant PC as 관객 PC · 카메라와 데스크톱 앱
     participant BUF as 같은 PC · GStreamer와 로컬 디스크
-    participant GPU as 원격 V1 · RunPod 추론 서버
+    participant GPU as 원격 V1 · AWS EC2 GPU 추론 서버
     PC->>BUF: 카메라가 켜진 동안 영상과 마이크 소리 보관
     PC->>GPU: WebSocket으로 WebP 이미지와 Opus 음성 전송
     GPU->>GPU: AST와 얼굴 모델의 점수로 반응 판정
@@ -40,7 +40,7 @@ sequenceDiagram
     BUF->>BUF: 사후 구간까지 확보해 WebM과 클립 목록 저장
 ```
 
-이 그림은 V1의 전체 동작을 설명한다. 실제 RunPod 안에서 측정한 WebSocket 왕복, 로컬 녹화 시험, 발표 PC와 Pod 사이에서 추가로 확인할 경로는 4.1절의 검증 표에 구분해 두었다. **V2에서는 추론 서버 상자도 사용자 PC 안으로 들어온다.** 데스크톱과 로컬 CPU 추론기는 127.0.0.1의 WebSocket으로 RGB와 PCM을 주고받고, 같은 GStreamer 버퍼에서 클립을 만든다.
+이 그림은 V1의 전체 동작을 설명한다. 현재 V1 서버는 AWS에서 동작한다(4.1절). 지금까지의 측정값(WebSocket 왕복, 추론 시간)은 이전 GPU 호스트인 RunPod에서 잰 것이며 4.2절에 그대로 남겼다. AWS 기준 측정은 이후 갱신한다. **V2에서는 추론 서버 상자도 사용자 PC 안으로 들어온다.** 데스크톱과 로컬 CPU 추론기는 127.0.0.1의 WebSocket으로 RGB와 PCM을 주고받고, 같은 GStreamer 버퍼에서 클립을 만든다.
 
 [팀 공유용 아키텍처 PDF · 8쪽](Encore_Moment_Team_Architecture.pdf)
 
@@ -53,8 +53,9 @@ sequenceDiagram
 |---|---|
 | 팀 main | V1·V2 추론기, 팀의 Kaggle 학습 코드, V1 WebP·Opus 협상, PC의 WebM 생성, 서버의 선택형 PostgreSQL 이력, 기본 Compose·Kubernetes 구성 |
 | 팀 main · PR #88 병합 | 클라이언트 SQLite 세션 로그, WebP Q80·Q75 선택, 파인튜닝 V1용 Docker 이미지 타깃과 Compose·Kubernetes 설정 |
-| RunPod 실증 | 팀 가중치를 올린 RunPod의 V1 서비스가 시작됐다. 사운드 워커는 GPU, 얼굴 워커는 CPU에서 동작했다. 상세 검증 결과는 4.1절을 따른다. |
-| 컨테이너 배포 구성 | Compose·Kubernetes 설정은 렌더링 검증을 마쳤다. 자체 V1 이미지 빌드와 Kubernetes 클러스터 롤아웃은 별도 검증 항목이다. |
+| RunPod 실증 | 팀 가중치를 올린 RunPod의 V1 서비스가 시작됐다. 사운드 워커는 GPU, 얼굴 워커는 CPU에서 동작했다. 상세 검증 결과는 4.2절을 따른다. |
+| 컨테이너 배포 구성 | Compose·Kubernetes 설정은 렌더링 검증을 마쳤다. |
+| AWS 배포 · PR #93 병합 | CloudFormation으로 EC2 GPU 인스턴스, K3s, Redis Streams, 비공개 RDS PostgreSQL을 구성한다. 롤아웃 스크립트가 클러스터 안에서 웃음 FINAL을 확인하고 같은 FINAL을 RDS에서 TLS로 다시 읽는다. 상세는 4.1절과 [`deploy/aws-v1/README.md`](../../deploy/aws-v1/README.md). |
 
 ## 1. V1 — 원격 서버가 감지하고 PC가 저장한다
 
@@ -188,9 +189,55 @@ Kaggle은 **오프라인 학습 환경**이다. 각 버전 그림 위에 얇은 
 
 `server/tools/model_folder.py`가 공개 모델과 팀 학습 결과를 모아 `models-server/` 또는 `models-device/` 폴더를 구성한다. `encore_server.profiles`는 지정된 파일과 고정된 SHA-256 해시를 검사하고 모델을 연다. Git에는 학습 노트북·실행 코드·기대 해시가 있다. 가중치 파일은 배포 환경에 별도로 공급한다. 이번 V1 실증용 묶음에는 팀 노트북 4·5의 두 파일, 공개 AST의 가중치와 설정 두 개, 공개 YuNet이 들어 있다. 6개 파일 합계는 **458,944,865 B(약 459 MB)**다. 배포 준비 단계에서 로컬 묶음이 서버 프로필의 파일·해시 검사를 통과했다.
 
-## 4. 배포 — RunPod 실증 경로와 컨테이너 배포 구성
+## 4. 배포 — AWS V1 배포, RunPod 실증 경로, 컨테이너 배포 구성
 
-### 4.1 RunPod에서 V1을 실행하는 경로
+### 4.1 AWS에서 V1을 실행하는 구성 (현재)
+
+서울 리전(`ap-northeast-2`)의 CloudFormation 스택 `encore-v1` 하나가 V1 전체를 만든다. GPU 인스턴스에는 **인바운드 포트가 없다.** 배포와 발표 PC의 접속은 모두 AWS Systems Manager(SSM)를 거친다.
+
+```mermaid
+flowchart TB
+    subgraph DESK["발표 PC"]
+        client["Encore 데스크톱 · WebSocket"]
+        clip["카메라 롤링 버퍼 · 로컬 WebM"]
+    end
+    subgraph AWS["AWS 서울 리전 · CloudFormation 스택 encore-v1"]
+        subgraph EC2["EC2 g4dn.xlarge · NVIDIA T4 · K3s"]
+            server["encore-server Pod · 세션·융합·FINAL 커밋"]
+            redis[("encore-redis · Redis Streams")]
+            worker["encore-inference Pod · GPU<br/>AST + LoRA · YuNet + ConvNeXt"]
+            server -->|점수 계산 작업| redis
+            redis --> worker
+            worker -->|점수| redis
+            redis --> server
+        end
+        rds[("Amazon RDS PostgreSQL · 비공개 · TLS 검증")]
+        s3["S3 · 릴리스 묶음"]
+        sm["Secrets Manager · DB 비밀번호"]
+        server -.->|SQLite outbox 경유 FINAL| rds
+        s3 -->|소스·모델·스모크 파일| EC2
+        sm -->|실행용 비밀번호만| EC2
+    end
+    client -.->|SSM 포트 포워딩 안의 WebSocket · WebP와 Opus| server
+    server -.->|이벤트와 촬영 시각| client
+    client -->|이벤트 구간| clip
+```
+
+| 구성 요소 | 설정 |
+|---|---|
+| GPU 인스턴스 | 기본 `g4dn.xlarge`(NVIDIA T4), `g5.xlarge`·`g6.xlarge` 선택 가능. Ubuntu GPU Deep Learning AMI, 암호화된 160 GB gp3 |
+| Kubernetes | K3s 단일 노드, NVIDIA device plugin, 네임스페이스 `encore-v1`. `encore-server`·`encore-redis`·`encore-inference` 세 Deployment |
+| 작업 큐 | Redis Streams. 비밀번호 사용, 디스크 저장 없음, NetworkPolicy로 두 Pod에서만 접근 |
+| 이벤트 이력 | Amazon RDS for PostgreSQL `db.t4g.micro`, 비공개, 인스턴스에서만 5432 접근. 앱 계정 `encore_app`은 `SELECT, INSERT`만 가진다 |
+| 배포 | `provision.py`가 스택을 만들고, `rollout.py`가 커밋된 HEAD와 모델을 S3에 올린 뒤 SSM으로 `bootstrap-node.sh`를 실행한다 |
+| 배포 후 확인 | 클러스터 안에서 웃음 WAV를 보내 `ast-lora`의 FINAL을 받고, 같은 FINAL을 RDS에서 TLS 검증 연결로 다시 읽는다(`verify.py`) |
+
+배포 절차와 발표 PC 접속 명령은 [`deploy/aws-v1/README.md`](../../deploy/aws-v1/README.md)에 있다.
+
+### 4.2 RunPod에서 V1을 처음 실행한 경로 (이전 GPU 호스트)
+
+아래 측정값은 AWS로 옮기기 전 RunPod에서 잰 것이다. AWS 기준 측정으로 바꿀 때까지 그대로 둔다.
+
 
 Kaggle에서 학습한 AST 어댑터와 얼굴 모델은 JupyterLab으로 Pod에 업로드했다. 공개 AST 기본 모델과 설정은 Pod에서 Hugging Face의 고정 리비전으로 내려받았다. 모델 배포는 사전 작업이고, 카메라·마이크 샘플 전송은 앱 실행 중에 일어난다. 점선은 실제 발표용 PC에서 검증이 남은 SSH 터널 경로다.
 
@@ -246,7 +293,7 @@ flowchart TB
 bash /workspace/encore-v1-0374933/validation/start-v1.sh
 ```
 
-### 4.2 Docker Compose와 Kubernetes
+### 4.3 Docker Compose와 Kubernetes
 
 두 배포 방식은 같은 이미지를 실행하는 선택지다. **A**는 한 대의 Linux GPU 호스트에 올리는 구성이고, **B**는 GPU 노드가 있는 클러스터에 올리는 구성이다. 실선은 각 배포 방식의 구성 관계, 점선은 선택한 배포 방식·이력 기능에 따라 사용하는 연결이다.
 
@@ -283,9 +330,9 @@ flowchart TB
 | Compose V1 | `deploy/compose.v1.yaml` · NVIDIA Container Runtime · 읽기 전용 bind mount | GPU 1개를 요청한다. 호스트의 루프백 8876을 컨테이너 8765에 연결한다. 선택 구성 `deploy/compose.history.yaml`은 시험용 PostgreSQL과 영구 볼륨을 추가한다. |
 | Kubernetes V1 | `deploy/k8s-v1/` · NVIDIA device plugin · Deployment · Pod · ClusterIP Service · PersistentVolumeClaim(PVC) · ConfigMap · NetworkPolicy | 세션과 재생 커서가 프로세스 메모리에 있어 현재 복제본은 1개다. 시험 구성은 `kubectl port-forward`로 연결한다. `/livez`, `/readyz`가 기동·상태 검사를 지원한다. |
 | 서버 이력 | `deploy/k8s-v1-history/` · Kubernetes Secret · outbox PVC · Psycopg 3 · PostgreSQL | 이력을 켜면 서버 SQLite에 FINAL을 먼저 기록하고 PostgreSQL 커밋 뒤에 대기열에서 지운다. 외부 PostgreSQL의 관리형 선택지는 Amazon RDS for PostgreSQL이다. |
-| 호스트와 접근 | RunPod Pods · Amazon Elastic Compute Cloud(Amazon EC2) · Tailscale · OpenSSH | RunPod 실증 경로는 4.1절에 표시한다. EC2는 기존 팀 개발 호스트이며, Tailscale·OpenSSH로 접근한다. 모델 학습은 Kaggle에서 수행했다. |
+| 호스트와 접근 | Amazon EC2 · AWS Systems Manager · Tailscale · OpenSSH · RunPod Pods | 현재 V1은 EC2 GPU 인스턴스의 K3s에서 동작하고 SSM으로만 접근한다(4.1절). 처음 GPU 시험을 한 RunPod 경로는 4.2절에 표시한다. 별도의 EC2 개발 호스트에는 Tailscale·OpenSSH로 접근한다. 모델 학습은 Kaggle에서 수행했다. |
 
-**구현 범위.** Python `asyncio`와 `websockets`가 현재 서버 진입점이다. 예전 Submission B 그림에 등장하는 FastAPI, Redis Streams, 독립 추론 워커 Deployment는 목표 설계에 속한다. 현재 구현 그림에 과거 설계를 함께 보여줄 때는 별도의 ‘향후 목표’ 영역을 사용한다. 협업 과정은 Slack(논의), Atlassian Jira(이슈·스프린트), Git·GitHub(PR·병합), GitHub Actions(CI)로 표시할 수 있다. 이 도구들은 관객 미디어 전송 경로 밖에 둔다.
+**구현 범위.** Python `asyncio`와 `websockets`가 현재 서버 진입점이다. 예전 Submission B 그림의 Redis Streams와 독립 추론 워커 Deployment는 AWS 배포에서 구현됐다(4.1절). FastAPI는 쓰지 않는다. 현재 구현 그림에 과거 설계를 함께 보여줄 때는 별도의 ‘향후 목표’ 영역을 사용한다. 협업 과정은 Slack(논의), Atlassian Jira(이슈·스프린트), Git·GitHub(PR·병합), GitHub Actions(CI)로 표시할 수 있다. 이 도구들은 관객 미디어 전송 경로 밖에 둔다.
 
 ## 5. 모듈·제품 사전
 
@@ -311,14 +358,14 @@ flowchart TB
 
 **모델.** 팀의 FSD50K 오디오 단독 평가에서 실제 웃음 양성 236개 중 기존 YAMNet은 104개, V1은 170개, V2는 135개를 검출했다. 표기는 ‘웃음 양성 검출 수’로 한다. 정확도나 완성된 클립 수와는 측정 단위가 다르다.
 
-**저장과 배포.** 실제 PostgreSQL 18.6과 연결한 시험에서 한 이벤트의 PC SQLite 기록은 OPEN·UPDATE·FINAL 세 행, PostgreSQL 기록은 FINAL 한 행이었다. 양쪽 최종 JSON이 일치했다. Compose 4개 조합과 Kubernetes 4개 조합의 설정 렌더링을 검증했다. RunPod에서 수행한 확인 범위는 4.1절에 기록했다. 자체 V1 이미지 빌드와 Kubernetes 롤아웃은 별도 항목이다.
+**저장과 배포.** 실제 PostgreSQL 18.6과 연결한 시험에서 한 이벤트의 PC SQLite 기록은 OPEN·UPDATE·FINAL 세 행, PostgreSQL 기록은 FINAL 한 행이었다. 양쪽 최종 JSON이 일치했다. Compose 4개 조합과 Kubernetes 4개 조합의 설정 렌더링을 검증했다. RunPod에서 수행한 확인 범위는 4.2절에 기록했다. AWS 배포는 롤아웃마다 V1 이미지를 빌드해 K3s에 올리고, 웃음 FINAL이 RDS에 저장됐는지 확인한다(4.1절).
 
 ## 7. 다른 편집자에게 넘길 때
 
-1. 기존 세 장의 제목은 ‘V1 원격 추론’, ‘V2 온디바이스 추론’, ‘V1 배포’로 유지한다. 배포 페이지에는 RunPod 실증 경로(4.1절)와 Compose·Kubernetes 구성(4.2절)을 구분해 배치한다. 상자에는 **제품명과 역할**을 함께 쓴다. 예를 들어 ‘SQLite’는 위치에 따라 ‘PC 세션 로그’ 또는 ‘서버 FINAL 전송 대기열’이 된다.
+1. 기존 세 장의 제목은 ‘V1 원격 추론’, ‘V2 온디바이스 추론’, ‘V1 배포’로 유지한다. 배포 페이지에는 현재 AWS 구성(4.1절)을 중심에 두고, 이전 RunPod 실증 경로(4.2절)와 Compose·Kubernetes 구성(4.3절)을 구분해 배치한다. 상자에는 **제품명과 역할**을 함께 쓴다. 예를 들어 ‘SQLite’는 위치에 따라 ‘PC 세션 로그’ 또는 ‘서버 FINAL 전송 대기열’이 된다.
 2. V1·V2 상단에는 3절의 해당 학습 경로 두 줄을 배치한다. 런타임 흐름은 실선, 학습된 파일의 전달은 ‘모델 파일’이라고 표시한 점선으로 연결한다. V1·V2의 공통 PC 기능은 같은 이름과 색을 유지한다.
 3. 원격 경계를 넘는 두 화살표를 따로 그린다. PC에서 V1 서버로 향하는 화살표는 ‘분석 미디어 · WebP + Opus’, 돌아오는 화살표는 ‘이벤트 메타데이터 · 촬영 시각’이다. V2의 같은 화살표는 PC 안의 루프백에 둔다. 원본 촬영 → 버퍼 → WebM은 두 장 모두 PC 안에서 끝난다.
-4. 배포 그림에는 확인한 수준을 붙인다. 팀 main, RunPod 실증, 로컬 CPU 재생 시험 범위를 구별하고, RDS·이력 저장 같은 선택 기능은 해당 화살표에 조건을 적는다.
+4. 배포 그림에는 확인한 수준을 붙인다. 팀 main, AWS 배포, 이전 RunPod 실증, 로컬 CPU 재생 시험 범위를 구별한다. AWS 배포에서 RDS 이력 저장은 켜져 있다.
 
 **원본과 근거**
 [팀 main 기준 커밋](https://github.com/SWE-encore/encoremoment/commit/f9e24caf13faefef8f55b807952f96f405ad3b3b) · [모델 프로필과 평가](https://github.com/SWE-encore/encoremoment/blob/f9e24caf13faefef8f55b807952f96f405ad3b3b/docs/app-versions.md) · [V1 코덱 협상 PR](https://github.com/SWE-encore/encoremoment/pull/86)
