@@ -1,3 +1,9 @@
+# Encore Moment for LG Smart TVs
+
+**A smart TV application concept that automatically saves the room’s reaction, including the 15 seconds before someone laughs.**
+
+Our team built and tested the prototype on a PC within the project’s hardware constraints. LG appliance specifications guided the on-device configuration, from CPU-only inference to 320 × 180 analysis frames and 16 kHz mono audio. **LG CLOiD is our next target:** during a family game or celebration away from the TV, the robot could capture the same kind of highlight locally. Both device ports are planned. [Device targets and PC measurements](#on-device)
+
 <img src="docs/images/encore-moment-banner.webp" width="100%" alt="Encore Moment. Too late to hit record? Got the last 15s. An opera patron calls for an encore.">
 
 <a id="what-it-does"></a>
