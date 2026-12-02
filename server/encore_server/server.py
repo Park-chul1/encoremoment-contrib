@@ -124,9 +124,9 @@ class EncoreServer:
             for what, worker in (("Face", self.face_model), ("Sound", self.model)):
                 if not getattr(worker, "ready", True):
                     return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, f"{what} worker unavailable\n")
-            if path == "/readyz" and hasattr(self.model, "available"):
-                checks = await asyncio.gather(*(asyncio.to_thread(model.available)
-                                                for model in (self.model, self.face_model) if model is not None))
+            if path == "/readyz":
+                probes = (getattr(model, "available", None) for model in (self.model, self.face_model))
+                checks = await asyncio.gather(*(asyncio.to_thread(probe) for probe in probes if callable(probe)))
                 if not all(checks):
                     return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "Inference queue unavailable\n")
             if path == "/readyz" and self.archive is not None:
