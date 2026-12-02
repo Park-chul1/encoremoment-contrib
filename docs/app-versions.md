@@ -81,7 +81,7 @@ Faces, at these levels (the four conditions together; clips of people that no mo
 
 ## Limits
 
-This evaluation records the original Kaggle study. For the subsequent RunPod GPU test, its 12-second paired audio/face input, and the verification still needed on the presentation PC, see the [December 1 runtime checks](../README.md#runtime-verification).
+This evaluation records the original Kaggle study. For the subsequent GPU test on RunPod (V1 has since moved to AWS), its 12-second paired audio/face input, and the verification still needed on the presentation PC, see the [December 1 runtime checks](../README.md#runtime-verification).
 
 - **Neither face model passed the bar** set before the runs (significantly more laugh clips than today's smile at a
   comparable level). They are used because they open wrongly less often; that was the team's choice.
@@ -139,12 +139,18 @@ cd client
 
 Leave out `--face-python` to use sound only. Nothing leaves the computer.
 
-## Running the server version on a GPU host (RunPod)
+## Running the server version on AWS
 
-Any Linux host with an NVIDIA GPU (a T4 is enough) and Python 3.12. **The server has no login of its own: never expose
-its port.** On RunPod expose only TCP port 22 (SSH), no HTTP port, and reach the server through an SSH tunnel.
+The team's V1 deployment runs on one EC2 GPU instance with K3s, Redis Streams and Amazon RDS. Creating it, releasing
+a version and connecting the desktop app are in [deploy/aws-v1/README.md](../deploy/aws-v1/README.md).
 
-1. Create a pod with a CUDA 12 image and about 20 GB of disk. Copy the repository and the model folder to it.
+## Running the server version by hand on a single GPU host
+
+This is how V1 was first tested, on a RunPod Pod. Any Linux host with an NVIDIA GPU (a T4 is enough) and Python 3.12
+works. **The server has no login of its own: never expose its port.** Expose only SSH, no HTTP port, and reach the
+server through an SSH tunnel.
+
+1. Create a host with a CUDA 12 image and about 20 GB of disk. Copy the repository and the model folder to it.
 2. Make the three environments:
 
    ```sh
@@ -177,7 +183,7 @@ its port.** On RunPod expose only TCP port 22 (SSH), no HTTP port, and reach the
    PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --server ws://127.0.0.1:8765 --no-player --mic
    ```
 
-Stop the pod after use. Sessions live in the server's memory; clips stay on the PC. To run this profile in containers, use the [Compose V1 GPU override](../deploy/README.md#run-the-fine-tuned-v1-profile-on-a-gpu) or the [Kubernetes V1 overlay](../deploy/k8s/README.md#fine-tuned-v1-profile).
+Stop the host after use. Sessions live in the server's memory; clips stay on the PC. To run this profile in containers, use the [Compose V1 GPU override](../deploy/README.md#run-the-fine-tuned-v1-profile-on-a-gpu) or the [Kubernetes V1 overlay](../deploy/k8s/README.md#fine-tuned-v1-profile).
 
 ## Going back
 
