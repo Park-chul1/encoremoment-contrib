@@ -1,8 +1,10 @@
-# Encore Moment for LG Smart TVs
+# Encore Moment for LG Smart TVs and LG CLOiD
 
-**A smart TV application concept that automatically saves the room’s reaction, including the 15 seconds before someone laughs.**
+A laugh in front of the TV. A cheer around a family game. Encore Moment turns either reaction into a highlight, starting 15 seconds before it happens.
 
-Our team built and tested the prototype on a PC within the project’s hardware constraints. LG appliance specifications guided the on-device configuration, from CPU-only inference to 320 × 180 analysis frames and 16 kHz mono audio. **LG CLOiD is our next target:** during a family game or celebration away from the TV, the robot could capture the same kind of highlight locally. Both device ports are planned. [Device targets and PC measurements](#on-device)
+**Ready for LG API integration.** LG appliance compute and network budgets guided two working capture modes. The on-device path saved playable clips on a PC CPU at 10 and 25 fps with zero dropped audio chunks in our tests. The server-assisted path reduced a 12-second test upload from 4.54 MB to 97 KB and preserved the laughter event. [Device tests](#on-device) · [Traffic measurements](#traffic)
+
+With access to LG’s device APIs, the team can begin integration immediately: connect camera and microphone input, wire up local clip storage, then validate playback and latency on the target hardware.
 
 <img src="docs/images/encore-moment-banner.webp" width="100%" alt="Encore Moment. Too late to hit record? Got the last 15s. An opera patron calls for an encore.">
 
@@ -10,7 +12,7 @@ Our team built and tested the prototype on a PC within the project’s hardware 
 
 ## 💁🏻‍♂️ What It Does
 
-Encore Moment is a desktop app that watches the audience, not the screen. While people watch something together, it listens to the room microphone and looks at the audience camera. When someone **laughs, screams, gasps, cheers, or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
+Encore Moment uses the room microphone and audience camera to capture how people react while watching together. When someone **laughs, screams, gasps, cheers, or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
 
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#tradeoffs">V1 vs V2</a></p>
 
