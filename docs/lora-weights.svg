@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 332" role="img" aria-labelledby="title desc">
+<title id="title">AST LoRA · 학습 경로와 고정 경로 · Trainable and frozen paths</title>
+<desc id="desc">A 768-feature vector passes through the frozen projection. In parallel it is projected down to six dimensions and back to 768. The paths are added.</desc>
+<defs><marker id="head" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="#d4d8dd"/></marker><marker id="active" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="#ffa874"/></marker></defs>
+<rect width="800" height="332" fill="#162027" rx="16"/>
+<g font-family="system-ui,sans-serif">
+<text x="32" y="40" font-size="19" fill="#eaf1f4" font-weight="700">AST attention · query / value</text>
+<text x="32" y="67" font-size="14" fill="#b7c5cf">12 layers × 2 projections</text>
+<g fill="none" stroke="#d4d8dd" stroke-width="3" marker-end="url(#head)"><path d="M90 180H142V121H228"/><path d="M533 121H631V174"/><path d="M653 193H724"/></g>
+<g fill="none" stroke="#ffa874" stroke-width="3" marker-end="url(#active)"><path d="M142 180V245H191"/><path d="M350 245H399"/><path d="M558 245H631V212"/></g>
+<rect x="233" y="95" width="298" height="52" rx="8" fill="#293841" stroke="#82959f"/>
+<rect x="198" y="213" width="152" height="65" rx="8" fill="#3d302d" stroke="#ffa874"/>
+<rect x="405" y="213" width="153" height="65" rx="8" fill="#3d302d" stroke="#ffa874"/>
+<circle cx="631" cy="193" r="18" fill="#f8ac80"/><text x="631" y="199" text-anchor="middle" fill="#162027" font-size="23" font-weight="700">+</text>
+<g fill="#eef3f6" font-size="16" text-anchor="middle"><text x="56" y="185">x · 768</text><text x="382" y="127">고정 가중치 · Frozen weights</text><text x="274" y="239">A · 768 → 6</text><text x="481" y="239">B · 6 → 768</text><text x="751" y="198">768</text></g>
+<g fill="#ffc6a5" font-size="14" text-anchor="middle"><text x="274" y="261">학습 · Trainable</text><text x="481" y="261">학습 · Trainable</text></g>
+<text x="32" y="310" fill="#b7c5cf" font-size="14">서버 로딩 시 병합 · Merged into the base projection when the server loads the checkpoint.</text>
+</g></svg>
