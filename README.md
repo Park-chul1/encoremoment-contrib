@@ -1,22 +1,8 @@
-# Encore Moment: Audience Reaction Capture
+![Encore Moment automatically saves audience reactions, including the 15 seconds before and 10 seconds after a laugh.](docs/images/encore-moment-banner.png)
 
-<p align="center">
-  <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="480" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
-  <em>By the time you hit record, the moment’s already over.</em>
-</p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#tradeoffs">V1 vs V2</a></p>
 
 <p align="center">CSE406 Software Engineering · Group Encore · Hanyang University · with LG Electronics</p>
-
-<p align="center">
-  <a href="#what-it-does">What it does</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#fine-tuning">Fine-tuning</a> ·
-  <a href="#traffic">Traffic</a> ·
-  <a href="#on-device">On-device for LG</a> ·
-  <a href="#tradeoffs">V1 vs V2</a> ·
-  <a href="#decisions">Decisions</a> ·
-  <a href="#quick-start">Quick start</a>
-</p>
 
 ---
 
@@ -25,6 +11,13 @@
 ## 💁🏻‍♂️ What It Does
 
 Encore Moment is a desktop app that watches the audience, not the screen. While people watch something together, it listens to the room microphone and looks at the audience camera. When someone **laughs, screams, gasps, cheers, or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
+
+### Why we built it
+
+<p align="center">
+  <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="480" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
+  <em>By the time you hit record, the moment’s already over.</em>
+</p>
 
 The whole project comes down to three tensions we had to resolve:
 
