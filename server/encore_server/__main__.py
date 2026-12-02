@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", choices=tuple(PROFILES),
                     help="server (AST and ConvNeXt, for a GPU host) or device (fine-tuned YAMNet and MediaPipe)")
+    ap.add_argument("--redis-inference", action="store_true", help="use V1 scoring workers through ENCORE_REDIS_URL")
     ap.add_argument("--models", help="with --profile: its model folder (server/tools/model_folder.py)")
     ap.add_argument("--ast-python", help="with --profile server: Python inside the AST environment")
     ap.add_argument("--ast-device", default="auto", help="auto (the GPU if there is one), cpu or cuda:N")
@@ -73,12 +74,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="time below the release thresholds before closing a shared-tab clip")
     args = ap.parse_args(argv)
     profile = PROFILES.get(args.profile)
+    if args.redis_inference and (args.profile != "server" or not os.environ.get("ENCORE_REDIS_URL")):
+        ap.error("--redis-inference requires --profile server and ENCORE_REDIS_URL")
     if profile:
-        if not args.models:
+        if not args.models and not args.redis_inference:
             ap.error("--profile needs --models FOLDER")
         if args.model or args.yamnet_path or args.face_task or args.smile_threshold is not None:
             ap.error("--profile sets the models and levels; leave out --model, --yamnet-path, --face-task and --smile-threshold")
-        if profile.audio == "ast" and not args.ast_python:
+        if profile.audio == "ast" and not args.ast_python and not args.redis_inference:
             ap.error("--profile server needs --ast-python")
     else:
         if args.models or args.ast_python:
@@ -123,11 +126,16 @@ def main(argv: list[str] | None = None) -> int:
     def say(line: str) -> None:
         print(f"[server] {line}", flush=True)
 
-    model = face = None
+    model = face = redis_db = None
     try:
         if profile:
-            model, face = profile.load(args.models, ast_python=args.ast_python, ast_device=args.ast_device,
-                                       face_python=args.face_python)
+            if args.redis_inference:
+                from .score_queue import connection, queues
+                redis_db = connection()
+                model, face = queues(redis_db)
+            else:
+                model, face = profile.load(args.models, ast_python=args.ast_python, ast_device=args.ast_device,
+                                           face_python=args.face_python)
             config, rules = profile.config, profile.rules(args.demo_quiet_ms)
         else:
             model = load_model(args.model, yamnet_path=args.yamnet_path)
@@ -155,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         close(face)
         close(model)
+        if redis_db is not None:
+            redis_db.close()
     return 0
 
 

@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: encore-inference
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: encore-inference}
+  template:
+    metadata:
+      labels: {app: encore-inference}
+    spec:
+      runtimeClassName: nvidia
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: worker
+          image: encoremoment-server:v1
+          imagePullPolicy: IfNotPresent
+          command: [python, -m, encore_server.score_queue]
+          env:
+            - name: ENCORE_REDIS_URL
+              valueFrom:
+                secretKeyRef: {name: encore-redis, key: url}
+            - name: ENCORE_PROFILE_RELEASE
+              valueFrom:
+                configMapKeyRef: {name: encore-v1-release, key: directory}
+          resources:
+            requests: {cpu: "1", memory: 3Gi, nvidia.com/gpu: "1"}
+            limits: {memory: 7Gi, nvidia.com/gpu: "1"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            exec:
+              command: [python, -c, "from encore_server.score_queue import connection, queues; raise SystemExit(not all(q.available() for q in queues(connection())))"]
+            periodSeconds: 10
+            timeoutSeconds: 6
+          volumeMounts:
+            - {name: assets, mountPath: /bundle, subPathExpr: "$(ENCORE_PROFILE_RELEASE)", readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: assets
+          persistentVolumeClaim: {claimName: encore-models}
+        - name: tmp
+          emptyDir: {sizeLimit: 512Mi}
