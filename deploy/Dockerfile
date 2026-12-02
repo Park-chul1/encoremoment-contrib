@@ -17,7 +17,8 @@ ENTRYPOINT ["/bin/sh", "/app/deploy/start-server.sh"]
 FROM fixture AS v1
 USER root
 COPY server/requirements-ast.txt server/requirements-face-convnext.txt server/
-RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 libopus0 \
+RUN pip install --no-cache-dir "redis>=5.2,<6" \
+    && apt-get update && apt-get install -y --no-install-recommends libgomp1 libopus0 \
     && rm -rf /var/lib/apt/lists/* \
     && python -m venv /opt/ast && /opt/ast/bin/pip install --no-cache-dir -r server/requirements-ast.txt \
     && python -m venv /opt/face && /opt/face/bin/pip install --no-cache-dir -r server/requirements-face-convnext.txt \

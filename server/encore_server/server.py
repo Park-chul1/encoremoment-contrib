@@ -33,6 +33,7 @@ from .contract import opus_available
 from .detector import DetectorConfig, Frame
 from .history import HistoryUnavailable, OutboxUnavailable, PostgresHistory, SessionArchive
 from .session import IDLE_S, ServerSession
+from .score_queue import InferenceUnavailable
 from .stream import messages_with_idle
 
 PATH = re.compile(r"^/v1/sessions/([A-Za-z0-9_-]{4,64})/stream$")
@@ -123,6 +124,11 @@ class EncoreServer:
             for what, worker in (("Face", self.face_model), ("Sound", self.model)):
                 if not getattr(worker, "ready", True):
                     return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, f"{what} worker unavailable\n")
+            if path == "/readyz" and hasattr(self.model, "available"):
+                checks = await asyncio.gather(*(asyncio.to_thread(model.available)
+                                                for model in (self.model, self.face_model) if model is not None))
+                if not all(checks):
+                    return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "Inference queue unavailable\n")
             if path == "/readyz" and self.archive is not None:
                 try:
                     await self.archive.check()
@@ -214,6 +220,15 @@ class EncoreServer:
                                          f"faces {msg['faces']} seen={msg['faces_seen']}/{msg['face_frames']}")
                         self._report(sid, msg)
                         await ws.send(json.dumps(msg, ensure_ascii=False))
+        except InferenceUnavailable as exc:
+            self.say(f"{sid}: {exc}; closing stream at missing inference window")
+            try:
+                async with lock:
+                    session.end()
+                    if self.archive:
+                        await self.archive.notify(session)
+            finally:
+                await ws.close(1013, "inference temporarily unavailable")
         except OutboxUnavailable:
             self.say(f"{sid}: local history outbox unavailable; closing stream before delivering FINAL")
             await ws.close(1011, "local history outbox unavailable")

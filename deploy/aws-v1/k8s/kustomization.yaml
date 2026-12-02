@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../k8s-v1-history
+  - redis.yaml
+  - worker.yaml
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: encore-server
+      spec:
+        template:
+          spec:
+            containers:
+              - name: server
+                command: [python, -m, encore_server]
+                args: [--host, 0.0.0.0, --profile, server, --redis-inference, --record-history]
+                env:
+                  - name: ENCORE_REDIS_URL
+                    valueFrom:
+                      secretKeyRef: {name: encore-redis, key: url}
+                  - {name: ENCORE_PROFILE_RELEASE, $patch: delete}
+                  - {name: ENCORE_REQUIRE_GPU, $patch: delete}
+                  - {name: ENCORE_MODEL, $patch: delete}
+                resources:
+                  $patch: replace
+                  requests: {cpu: 250m, memory: 256Mi}
+                  limits: {memory: 768Mi}
+                volumeMounts:
+                  - {name: assets, mountPath: /bundle, $patch: delete}
+                  - {name: rds-ca, mountPath: /etc/encore/rds, readOnly: true}
+            volumes:
+              - {name: assets, $patch: delete}
+              - name: rds-ca
+                configMap: {name: encore-rds-ca}
