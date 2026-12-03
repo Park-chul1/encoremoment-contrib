@@ -1,13 +1,10 @@
-# Encore Moment for LG Smart TVs and LG CLOiD
+# Encore Moment
 
 <img src="docs/images/encore-moment-banner.webp" width="100%" alt="Encore Moment. Too late to hit record? Got the last 15s. An opera patron calls for an encore.">
 
-A laugh in front of the TV. A cheer around a family game. Encore Moment turns either reaction into a highlight, starting 15 seconds before it happens.
+A laugh on the couch is usually over by the time someone reaches for a phone. Encore Moment uses the room’s camera and microphone to save that reaction, including the 15 seconds leading up to detection.
 
-**Ready for LG API integration.** LG appliance compute and network budgets guided two working capture modes. The on-device path saved playable clips on a PC CPU at 10 and 25 fps with zero dropped audio chunks in our tests. The server-assisted path reduced a 12-second test upload from 4.54 MB to 97 KB and preserved the laughter event. [Device tests](#on-device) · [Traffic measurements](#traffic)
-
-With access to LG’s device APIs, the team can begin integration immediately: connect camera and microphone input, wire up local clip storage, then validate playback and latency on the target hardware.
-
+Two questions shaped the design. How can we tell a laugh in the room from one on the soundtrack? And how little audio and video can we send to a server and still catch the reaction? We built two versions on PC to explore those questions. One sends small samples to a server. The other runs entirely on the viewer’s PC. We’d like to bring the same experience to LG smart TVs and CLOiD.
 
 <a id="what-it-does"></a>
 
@@ -24,13 +21,7 @@ Encore Moment uses the room microphone and audience camera to capture how people
   <em>By the time you hit record, the moment’s already over.</em>
 </p>
 
-The whole project comes down to three tensions we had to resolve:
-
-1. **Accuracy vs. size.** Big models hear and see reactions better, but LG's TV and robot cannot host a GPU-sized model.
-2. **Analysis vs. traffic and privacy.** The detector needs camera and microphone input, but streaming a living room to a server is expensive and invasive.
-3. **Speed vs. context.** A reaction is detected *after* it starts, yet the clip must show what caused it.
-
-We answered them with **two versions that share one app**: V1 runs large fine-tuned models on a remote GPU, V2 runs small fine-tuned models on the viewer's own CPU. Both keep the footage on the PC, send only compressed analysis samples (V1) or nothing at all (V2), and record from a rolling buffer so the clip starts before the reaction.
+When a film plays through our desktop player, its soundtrack gives the echo canceller a reference for cleaning up the microphone signal. We can then run larger models on the server using small analysis samples, or use lighter models on the PC and keep all sensing data local. In both versions the PC records the clip at its own quality. [Device tests](#on-device) · [Traffic measurements](#traffic)
 
 ---
 
@@ -38,45 +29,17 @@ We answered them with **two versions that share one app**: V1 runs large fine-tu
 
 ## ⚙️ Architecture
 
-```mermaid
-flowchart LR
-    subgraph PC["Viewer's PC · Qt for Python (PySide6)"]
-        cap["Camera + microphone<br/>GStreamer · QAudioSource<br/>echo cancellation"]
-        ring["Rolling disk buffer<br/>VP8 640×360 + mic PCM<br/>last 35 s"]
-        cmp["🗜️ COMPRESS<br/>320×180 WebP Q87<br/>16 kHz mono Opus 24 kbps<br/>4.54 MB → 97 KB per 12 s"]
-        sess["Session client"]
-        evt["Event handling<br/>clip window · SQLite log"]
-        clip[("WebM clips + JSON index<br/>MP4 export via FFmpeg")]
-        subgraph V2["V2 · on-device · CPU · 0 B uploaded"]
-            v2rx["Loopback receiver<br/>127.0.0.1"] --> v2a["YAMNet + team head<br/>3.7 M params"] & v2f["MediaPipe + team head<br/>1,858 weights"]
-            v2a & v2f --> v2r["EM-11 reaction rules"]
-        end
-        cap -->|recording quality| ring --> clip
-        cap -->|analysis samples| cmp --> sess
-        sess -->|"RGB + PCM16 (no network)"| v2rx
-        v2r -->|event_update| sess
-        sess --> evt -->|capture window| clip
-    end
-    subgraph AWS["V1 · AWS Seoul · EC2 g4dn.xlarge (NVIDIA T4) · K3s"]
-        rx["Session server pod<br/>websockets · fusion · cursors"] -->|score jobs| q[("Redis Streams")]
-        q --> wk["Inference worker pod · GPU<br/>AST + LoRA ≈87 M params<br/>YuNet + ConvNeXt-Tiny 110 MB"]
-        wk -->|scores| q
-        q --> rules["EM-11 reaction rules<br/>in the session server"]
-    end
-    db[("Amazon RDS PostgreSQL<br/>private subnet · verified TLS<br/>FINAL metadata only")]
-    rules -.->|"FINAL via SQLite outbox"| db
-    sess ==>|"WebP + Opus · 64.7 kbps · SSM port forwarding"| rx
-    rules -->|"event_update JSON only"| sess
+### V1 · Server-assisted
 
-    classDef compress fill:#FFF4D6,stroke:#E0A100,stroke-width:3px,color:#3D2E00
-    classDef local fill:#E8F6EF,stroke:#0B7A55,color:#0B3D2B
-    classDef remote fill:#EAF0FD,stroke:#2457C5,color:#102A5C
-    class cmp compress
-    class v2rx,v2a,v2f,v2r local
-    class rx,q,wk,rules,db remote
-```
+![V1 architecture. The PC sends Opus audio and WebP frames through a private WebSocket tunnel to the AWS session server. It receives reaction events and saves clips from its local recording.](docs/images/architecture-v1-runtime.png)
 
-**Two paths leave the camera.** The **recording path** stays on the PC at clip quality. The **analysis path** is shrunk to 320×180 frames and 16 kHz mono audio, then compressed (V1) or passed over loopback (V2). The detector never returns media, only events: an ID, a phase, the reaction, its intensity, and capture timestamps.
+The client samples a 320×180 frame and 16 kHz mono audio for analysis. The API pod sends scoring jobs through Redis Streams to one inference worker. YuNet locates faces on the CPU. The AWS worker requests CUDA for AST audio inference and ConvNeXt face classification. The session server combines scores and returns event updates to the PC.
+
+### V2 · On-device
+
+![V2 architecture. The desktop app sends raw samples over a local WebSocket to a CPU detector on the same PC. YAMNet scores audio and a MediaPipe helper scores faces.](docs/images/architecture-v2-runtime.png)
+
+The app starts its own detector on `127.0.0.1`. Raw RGB and PCM samples travel over that loopback WebSocket and stay on the PC. YAMNet runs in the local service, and a helper process runs MediaPipe Face Landmarker with the team’s trained head. Both versions use the same decision logic and event format, with thresholds tuned for each model set.
 
 **How an event becomes a clip.** **OPEN** protects footage from 15 s before the trigger. **UPDATE** (a repeat detection of the same event) extends the end by 5 s. **FINAL** marks the end of detection, and the PC writes the WebM once the post-event footage exists. Example: first trigger at 1:40 → 1:25–1:50; a re-trigger at 1:44 → 1:25–1:55. A clip is at most 60 s.
 
@@ -88,7 +51,7 @@ flowchart LR
 
 **Where V1 runs.** One CloudFormation stack in Seoul (`ap-northeast-2`) holds a `g4dn.xlarge` GPU instance running K3s, a private RDS PostgreSQL instance, Secrets Manager passwords and a private S3 bucket for releases. The instance accepts no inbound traffic: deployment and the laptop's connection both go through AWS Systems Manager (SSM). Inside K3s the session server keeps session order, fusion and FINAL commits, and hands each scoring job to a GPU worker through Redis Streams. [AWS deployment guide](deploy/aws-v1/README.md)
 
-[Architecture guide (Korean)](docs/diagrams/architecture-guide.ko.md) · [V1](docs/diagrams/v1.png) · [V2](docs/diagrams/v2.png) · [Deployment](docs/diagrams/deployment.png) · [draw.io source](docs/diagrams/encore-moment.drawio) · [Message contract](contracts/README.md)
+[Architecture guide (Korean)](docs/diagrams/architecture-guide.ko.md) · [Deployment](docs/diagrams/deployment.png) · [Earlier draw.io diagrams](docs/diagrams/encore-moment.drawio) · [Message contract](contracts/README.md)
 
 ---
 
@@ -357,7 +320,7 @@ client/tab-demo/                        Chrome tab prototype (labelled prototype
 | Requirement acceptance (R1–R11) | [docs/em-28-acceptance.md](docs/em-28-acceptance.md) |
 | Message contract | [contracts/README.md](contracts/README.md) |
 | Deployment and server history | [deploy/README.md](deploy/README.md) |
-| Course submissions | [documents/README.md](documents/README.md) |
+| Course submissions | [Architecture and implementation (C/D)](documents/encore_moment_submission_cd.pdf) · [Earlier submissions](documents/README.md) |
 | Project blog | [Encore Moment on Notion](https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097) |
 
 ---
