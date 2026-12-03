@@ -37,9 +37,9 @@ The client samples a 320×180 frame and 16 kHz mono audio for analysis. The API 
 
 ### V2 · On-device
 
-![V2 architecture. The desktop app sends raw samples over a local WebSocket to a CPU detector on the same PC. YAMNet scores audio and a MediaPipe helper scores faces.](docs/images/architecture-v2-runtime.png)
+![V2 on-device architecture. The desktop feeds raw samples to the CPU detector through a two-chunk queue. Reaction events select footage from the local recording.](docs/images/architecture-v2-runtime.png)
 
-The app starts its own detector on `127.0.0.1`. Raw RGB and PCM samples travel over that loopback WebSocket and stay on the PC. YAMNet runs in the local service, and a helper process runs MediaPipe Face Landmarker with the team’s trained head. Both versions use the same decision logic and event format, with thresholds tuned for each model set.
+Each microphone chunk goes directly into a queue in the desktop app, paired with a 320×180 RGB frame when one is available. The queue holds up to two pending chunks. If it fills, the newest chunk replaces the oldest waiting one. A background worker runs YAMNet on the PCM audio, uses a MediaPipe helper process for faces, and returns reaction events to the app. V1 and V2 share the event format and decision logic, with thresholds tuned for each model set.
 
 **How an event becomes a clip.** **OPEN** protects footage from 15 s before the trigger. **UPDATE** (a repeat detection of the same event) extends the end by 5 s. **FINAL** marks the end of detection, and the PC writes the WebM once the post-event footage exists. Example: first trigger at 1:40 → 1:25–1:50; a re-trigger at 1:44 → 1:25–1:55. A clip is at most 60 s.
 
@@ -110,7 +110,7 @@ The detector needs only what a person would need to judge a reaction: a small fr
 | JPEG Q85 + PCM16 | 540,587 B | 360 kbps | 162 MB | 324 MB | −88.1% | 23 / 23 |
 | **WebP Q87 + Opus 24 kbps** (default) | **96,984 B** | **64.7 kbps** | **29 MB** | **58 MB** | **−97.9%** | 18 / 23 |
 | WebP Q75 + Opus 24 kbps (`--webp-quality 75`) | 66,888 B | 44.6 kbps | 20 MB | 40 MB | −98.5% | not evaluated |
-| **V2 on-device** | **0 B** | — | **0** | **0** | **−100%** | uncompressed RGB over loopback |
+| **V2 on-device** | **0 B** | — | **0** | **0** | **−100%** | — (local inference) |
 
 ```mermaid
 xychart-beta
@@ -152,7 +152,7 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 
 **V1 face model on the GPU (2026-12-03).** V1 had installed the CPU build of ONNX Runtime, so ConvNeXt ran on two CPU threads even on a GPU host; that is the likely cause of the 46.2 ms face time against 13.5 ms for sound measured on RunPod (below). The image now installs `onnxruntime-gpu` with its CUDA and cuDNN wheels ([`server/requirements-face-convnext-gpu.txt`](server/requirements-face-convnext-gpu.txt)), the face worker logs the provider it got, and with `ENCORE_REQUIRE_GPU=1` it refuses to start on the CPU. The new face time on AWS is still to be measured.
 
-**What we measured and what we did not.** V2 ran end-to-end on a PC CPU at 10 and 25 fps (faces in 87/87 windows, zero dropped audio). We have **not** run it on a TV or on CLOiD. YAMNet is a MobileNet that ports routinely to mobile NPUs, and both team heads are tiny, so V2 is the version we would port first; the port itself is future work.
+**What we measured and what we did not.** The December 1 V2 build ran end-to-end over loopback on a PC CPU at 10 and 25 fps (faces in 87/87 windows, zero dropped audio). We have **not** run it on a TV or on CLOiD. YAMNet is a MobileNet that ports routinely to mobile NPUs, and both team heads are tiny, so V2 is the version we would port first; the port itself is future work.
 
 ---
 
@@ -185,7 +185,7 @@ Each row was a real fork in the project. The linked documents keep the measureme
 
 | Question | What we tried | What we chose, and why |
 |---|---|---|
-| Server or device? | One server design (Submission B) | **Both, behind one message contract.** V1 maximizes accuracy; V2 is the only one an LG device can host. Switching is one flag (`--profile`, `--local-server device`); nothing else in the app changes |
+| Server or device? | One server design (Submission B) | **Both share the same reaction rules and event format.** Choose `--profile v1` for the remote GPU or `--profile v2` for local CPU inference. The desktop records the clips in either mode. |
 | Fine-tune all of YAMNet or only its head? | `yamnet-full` and `yamnet-head` | **Head only.** Full fine-tuning found more laughs (65%) but opened *more* false laughs (132 vs 98) and screams (189 vs 113). The head was the only variant that beat the baseline on both recall and false events |
 | Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because thresholds came from one fold with 12 gasp clips. We traced it, trained four more fold models so that each of the 2,790 dev clips was scored by a model that never saw it, and chose thresholds on all of them. The second run passed except one condition (104 vs 98 false laughs), which we accepted and recorded |
 | Which face model? | ConvNeXt-Tiny, a network on MediaPipe values | **Neither passed the bar we set before running them.** We use them because they open wrongly far less than MediaPipe's smile, and we restricted faces to *supporting* a sound, never opening one |
@@ -197,26 +197,27 @@ Each row was a real fork in the project. The linked documents keep the measureme
 
 <a id="runtime-verification"></a>
 
-## ✅ Verification · 2026-12-01
+## ✅ Verification
 
 The V1 figures below were measured on our earlier GPU host, a RunPod Pod with an RTX 4000 Ada, before V1 moved to AWS. They will be replaced with measurements from the AWS deployment.
 
 | Area | Result |
 |---|---|
 | V1 · RunPod (earlier GPU host) | Team AST LoRA and ConvNeXt weights passed checksum checks on an RTX 4000 Ada. `/livez` and `/readyz` returned HTTP 200. A recorded laugh produced OPEN → UPDATE → FINAL inside the Pod; reconnect replay returned one final event. Median server inference at Q87: sound 13.5 ms, face 46.2 ms |
-| V2 · on-device | Both team weights and Face Landmarker matched their SHA-256. At 10 and 25 fps each 30-second run had faces in 87/87 windows, zero dropped audio, three SQLite revisions, and a ready WebM that decoded |
+| V2 · December 1 loopback build | Both team weights and Face Landmarker matched their SHA-256. At 10 and 25 fps each 30-second run had faces in 87/87 windows, zero dropped audio, three SQLite revisions, and a ready WebM that decoded |
 | Storage | PostgreSQL 18.6 held one FINAL row whose JSON exactly matched the PC's SQLite FINAL |
 | Tests | 375 client tests passed, 2 skipped. CI: `Client integration` and `Server deployment smoke` on Ubuntu |
 
 **Known limits.** Sound and face were evaluated separately, not together on a real audience. The figures above for V1 come from RunPod, not yet from the AWS deployment. V2 has not been ported to LG hardware. Per-requirement status: [R1–R11 acceptance record](docs/em-28-acceptance.md).
 
 <details>
-<summary>Evidence for each runtime path (2026-12-01)</summary>
+<summary>Evidence for each runtime path</summary>
 
 | Path | Evidence | Remaining demonstration |
 |---|---|---|
 | V1 remote inference (RunPod) | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Repeat on the AWS deployment from the presentation laptop through SSM and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
-| V2 on-device inference | Both Kaggle exports and the public Face Landmarker matched the expected hashes. At both 10 and 25 fps, a fixed face and recorded laugh produced one ready VP8/Opus WebM covering a full 30 s, three SQLite revisions, face detection in 87/87 windows and zero audio drops. A separate 1 s camera outage remained visible after the cadence fix. | Verify the presentation webcam and microphone. GStreamer decoded both tracks. The FFmpeg 8.0.1 end-of-file Opus warning also appeared on a control WebM. See the [test results and Kaggle sources](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01). |
+| V2 · December 4 in-process queue | With socket connections and listeners disabled, the trained CPU models processed 50 chunks of recorded audio paired with a fixed face. A laughter event reached OPEN, UPDATE and FINAL with zero dropped audio chunks. | Test with a live webcam and microphone on the target PC. |
+| V2 · December 1 loopback build | Both Kaggle exports and the public Face Landmarker matched the expected hashes. At both 10 and 25 fps, a fixed face and recorded laugh produced one ready VP8/Opus WebM covering a full 30 s, three SQLite revisions, face detection in 87/87 windows and zero audio drops. A separate 1 s camera outage remained visible after the cadence fix. | Verify the presentation webcam and microphone. GStreamer decoded both tracks. The FFmpeg 8.0.1 end-of-file Opus warning also appeared on a control WebM. See the [test results and Kaggle sources](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01). |
 | PC storage | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite. One event produced OPEN, UPDATE and FINAL at cursors 1, 2 and 3. | The desktop journal is in main through [PR #88](https://github.com/SWE-encore/encoremoment/pull/88). `--log PATH` also records a JSON Lines trace. |
 | Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | On AWS, history is on: each rollout's smoke test reads its FINAL back from RDS over verified TLS (`deploy/aws-v1/verify.py`). |
 | Deployment | The RunPod service used three Python environments and a 50 GB volume. V1 now deploys to AWS with CloudFormation, K3s, Redis Streams and RDS ([PR #93](https://github.com/SWE-encore/encoremoment/pull/93)). | Record the AWS rollout's health probes, inference times and RDS FINAL here. |
@@ -248,7 +249,7 @@ cd client && ../.venv/bin/python -m encore_client --demo
 
 ```bash
 # V2 · on-device: nothing leaves the computer
-PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --local-server device \
+PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --profile v2 \
   --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
 
 # V1 · AWS GPU: deploy once (deploy/aws-v1/README.md), forward the server's port, then connect
@@ -283,7 +284,7 @@ cd client
 ```text
 client/encore_client/
   sensing/        camera.py, live_mic.py, linear_aec.py, aec_mode.py     camera, microphone, echo cancellation
-  session/        ws.py, session.py, contract.py, journal.py             WebSocket, delivery and dedup, SQLite log
+  session/        session.py, device.py, ws.py, journal.py               session delivery, V2 queue, V1 WebSocket, SQLite log
   clips/          capture.py, recorder.py, export.py, download.py        rolling buffer, WebM, MP4 export
   player/         GStreamer content player and playback anchors
   ui/             workspace, Highlights, clip review and trimming

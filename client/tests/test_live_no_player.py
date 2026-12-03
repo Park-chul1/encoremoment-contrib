@@ -88,13 +88,13 @@ def test_the_device_version_runs_inside_the_client(monkeypatch, tmp_path):
     try:
         assert asked == [("device", tmp_path, "/face/python")]
         assert local.config == profiles.DEVICE.config and local.model_name == "sound + face"
-        assert local.app.rules == profiles.DEVICE.rules() and local.app.face_model.name == "face"
+        assert local.face.name == "face"
     finally:
         local.stop()
-    assert local.app.face_model.closed
+    assert local.face.closed and local.sound.closed
     sound_only = start_local_server("device", {}, models=tmp_path)
     try:
-        assert sound_only.app.face_model is None and sound_only.model_name == "sound"
+        assert sound_only.face is None and sound_only.model_name == "sound"
     finally:
         sound_only.stop()
 

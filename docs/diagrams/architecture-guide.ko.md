@@ -40,14 +40,14 @@ sequenceDiagram
     BUF->>BUF: 사후 구간까지 확보해 WebM과 클립 목록 저장
 ```
 
-이 그림은 V1의 전체 동작을 설명한다. 현재 V1 서버는 AWS에서 동작한다(4.1절). 지금까지의 측정값(WebSocket 왕복, 추론 시간)은 이전 GPU 호스트인 RunPod에서 잰 것이며 4.2절에 그대로 남겼다. AWS 기준 측정은 이후 갱신한다. **V2에서는 추론 서버 상자도 사용자 PC 안으로 들어온다.** 데스크톱과 로컬 CPU 추론기는 127.0.0.1의 WebSocket으로 RGB와 PCM을 주고받고, 같은 GStreamer 버퍼에서 클립을 만든다.
+이 그림은 V1의 전체 동작을 설명한다. 현재 V1 서버는 AWS에서 동작한다(4.1절). 지금까지의 측정값(WebSocket 왕복, 추론 시간)은 이전 GPU 호스트인 RunPod에서 잰 것이며 4.2절에 그대로 남겼다. AWS 기준 측정은 이후 갱신한다. **V2에서는 데스크톱 앱이 직접 반응을 판정한다.** 앱 안의 큐를 통해 PCM과 RGB 프레임을 CPU 추론 워커에 전달하고, 돌아온 이벤트의 촬영 시각으로 GStreamer 버퍼에서 클립을 만든다.
 
 [팀 공유용 아키텍처 PDF · 8쪽](Encore_Moment_Team_Architecture.pdf)
 
-**기존 그림 바로 열기**
-[V1 서버형 PNG](v1.png) · [V2 온디바이스 PNG](v2.png) · [기존 배포 구성 PNG](deployment.png) · [세 그림이 들어 있는 draw.io 편집본](encore-moment.drawio)
+**아키텍처 그림**
+[V1 서버형 PNG](../images/architecture-v1-runtime.png) · [V2 온디바이스 PNG](../images/architecture-v2-runtime.png) · [기존 배포 구성 PNG](deployment.png) · [이전 draw.io 편집본](encore-moment.drawio)
 
-**기준일** 2026-12-01 · 팀 main에 [구현 PR #88](https://github.com/SWE-encore/encoremoment/pull/88)이 병합됐다. V1 RunPod 시험과 V2 로컬 실모델 시험 결과를 원본 설계도와 함께 수록했다.
+**실험 기준일** 2026-12-01 · 팀 main에 [구현 PR #88](https://github.com/SWE-encore/encoremoment/pull/88)이 병합됐다. V1 RunPod 시험과 V2 로컬 실모델 시험 결과를 원본 설계도와 함께 수록했다.
 
 | 그림에 붙일 상태 | 의미와 적용 범위 |
 |---|---|
@@ -105,7 +105,7 @@ flowchart TB
 
 ## 2. V2 — 같은 PC 안에서 감지부터 저장까지 끝난다
 
-V2에서도 세션 규약과 클립 생성기는 재사용한다. 앱이 `--local-server device`로 로컬 추론 서비스를 직접 시작할 수 있고, 사용자가 따로 시작한 로컬 서비스에 연결할 수도 있다. 그림에서 **루프백 WebSocket의 양 끝을 같은 PC 경계 안에** 둔다. 이 구성에서 분석 미디어의 외부 업로드는 **0 B**다.
+V2는 V1과 같은 세션 규약과 클립 생성기를 쓴다. `--profile v2`로 실행하면 앱 안의 큐에 PCM 청크와 같은 시간대의 RGB 프레임을 넣는다. 프레임이 없으면 음성만 넣는다. 추론 중인 청크 외에 두 개까지 대기할 수 있고, 큐가 차면 가장 오래 기다린 청크를 새 청크로 대체한다. 반응 이벤트도 메모리로 돌아오므로 분석 미디어의 외부 업로드는 **0 B**다. 기존 `--local-server device` 명령도 이 경로를 사용한다.
 
 ```mermaid
 flowchart TB
@@ -122,19 +122,17 @@ flowchart TB
             rx -->|클립 구간| export
             rx -->|이벤트 리비전| db
             export --> files
-        end
-        subgraph DEVICE["로컬 추론 서비스 · Python · CPU"]
-            ws["루프백 WebSocket · 127.0.0.1"]
-            audio["TensorFlow · YAMNet과 학습된 분류층"]
-            face["MediaPipe Face Landmarker와 NumPy 분류기"]
+            q["분석 큐 · 최대 2개 대기"]
+            audio["CPU 추론 워커 · YAMNet과 학습된 분류층"]
             rule["EM-11 · 반응별 판정"]
-            ws -->|PCM16| audio
-            ws -->|RGB| face
+            cap -->|PCM16과 선택적 RGB| q
+            q -->|PCM16| audio
             audio --> rule
-            face --> rule
+            rule -->|event_update| rx
         end
-        cap -->|분석용 RGB와 PCM16| ws
-        rule -->|루프백 · event_update| rx
+        face["얼굴 분석 프로세스 · MediaPipe와 NumPy 분류기"]
+        q -->|RGB| face
+        face --> rule
     end
     subgraph TRAIN["Kaggle Notebooks · 오프라인 학습"]
         ta["FSD50K · YAMNet 분류층 학습"]
@@ -146,7 +144,7 @@ flowchart TB
 
 ### V2 실모델로 로컬 클립 저장 확인 · 2026-12-01
 
-Pavel의 Kaggle 노트북 3에서 `export/yamnet-head.tar.gz`, 노트북 6에서 `models/mediapipe-head.json`을 받았다. `server/tools/model_folder.py device`로 YAMNet SavedModel 전체, 공개 Face Landmarker, 팀 얼굴 분류기의 SHA-256을 대조했다. 세 값 모두 `DEVICE.files`와 일치했다. 두 모델은 로컬 CPU에서 실행했다.
+Pavel의 Kaggle 노트북 3에서 `export/yamnet-head.tar.gz`, 노트북 6에서 `models/mediapipe-head.json`을 받았다. `server/tools/model_folder.py device`로 YAMNet SavedModel 전체, 공개 Face Landmarker, 팀 얼굴 분류기의 SHA-256을 대조했다. 세 값 모두 `DEVICE.files`와 일치했다. 두 모델은 로컬 CPU에서 실행했다. 아래 수치는 12월 1일 당시의 루프백 WebSocket 실행에서 얻었다.
 
 | 확인한 경로 | 실제 결과 |
 |---|---|
@@ -345,7 +343,7 @@ flowchart TB
 | 콘텐츠 플레이어·에코 제거 | GStreamer, WebRTC Audio Processing 계열 `webrtcechoprobe`·`webrtcdsp`, 선형 에코 제거 대체 경로 | `client/encore_client/player/`, `sensing/aec_mode.py`, `sensing/linear_aec.py`. 재생 소리가 마이크에서 관객 반응으로 잡히는 현상을 줄임 |
 | 미디어 압축·통신 규약 | Pillow(PIL), WebP/libwebp, JPEG, Opus/libopus, RGB, PCM16, RFC 6455 WebSocket, JSON, JSON Schema Draft 2020-12, Python jsonschema | `client/encore_client/session/session.py`, `session/ws.py`, `contracts/reference/encore_contract.py`, `encore_opus.py`, `contracts/schema/messages.schema.json`. 엔드포인트는 `/v1/sessions/{session_id}/stream`. PC의 WebSocket 구현은 Python 표준 라이브러리 `socket`·`ssl`을 사용 |
 | 세션·오디오 분석·판정 | Python asyncio, Python websockets, Python 워커 프로세스, EM-11 반응 규칙 | `server/encore_server/`의 `server.py`, `stream.py`, `session.py`, `audio.py`, `profiles.py`, `models.py`, `vision.py`, `worker.py`, `ast_worker.py`, `face_worker.py`, `fusion.py`, `detector.py`. 네 모델의 개별 제품명은 3절 참조 |
-| 로컬 추론 시작·실험 | Python, PySide6, 루프백 WebSocket | `client/encore_client/live.py`, `bench/local.py`, `bench/`. 앱 내부에서도 같은 세션 서버를 시작 |
+| V2 온디바이스 추론 | Python, 프로세스 내부 큐, CPU | `client/encore_client/session/device.py`, `server/encore_server/session.py`. 데스크톱 세션이 큐를 통해 공유 추론 엔진을 호출 |
 | 롤링 버퍼·기본 클립 | GStreamer `vp8enc`, `splitmuxsink`, `webmmux`, `opusenc` · VP8 영상, Opus 오디오, WebM 컨테이너 | `client/encore_client/clips/recorder.py`, `capture.py`, `export.py`. 카메라가 허용된 구간의 영상과 활성 마이크 음성을 결합 |
 | 저장 목록·화면·사용자 내보내기 | JSON 클립 목록, 선택적 화면 녹화용 GStreamer `ximagesrc`(Linux X11), FFmpeg·ffprobe, MP4/H.264/AAC | `client/encore_client/clips/`의 `model.py`, `storage.py`, `highlights.py`, `deletion.py`, `screen.py`, `screen_map.py`, `download.py`. 기본 자동 저장은 GStreamer WebM이고, 사용자가 MP4로 내려받을 때 FFmpeg를 사용 |
 | PC 세션 로그 | SQLite, Python `sqlite3`, 선택적 JSON Lines 상세 로그 | `client/encore_client/session/journal.py`. `sessions.sqlite3`의 `session_log`는 세션·제어와 수락된 리비전을 기록한다. 이벤트 중복 방지 키는 `session_id + event_id + revision`. WebM 파일과 JSON 클립 목록은 별도 저장 |
@@ -364,7 +362,7 @@ flowchart TB
 
 1. 기존 세 장의 제목은 ‘V1 원격 추론’, ‘V2 온디바이스 추론’, ‘V1 배포’로 유지한다. 배포 페이지에는 현재 AWS 구성(4.1절)을 중심에 두고, 이전 RunPod 실증 경로(4.2절)와 Compose·Kubernetes 구성(4.3절)을 구분해 배치한다. 상자에는 **제품명과 역할**을 함께 쓴다. 예를 들어 ‘SQLite’는 위치에 따라 ‘PC 세션 로그’ 또는 ‘서버 FINAL 전송 대기열’이 된다.
 2. V1·V2 상단에는 3절의 해당 학습 경로 두 줄을 배치한다. 런타임 흐름은 실선, 학습된 파일의 전달은 ‘모델 파일’이라고 표시한 점선으로 연결한다. V1·V2의 공통 PC 기능은 같은 이름과 색을 유지한다.
-3. 원격 경계를 넘는 두 화살표를 따로 그린다. PC에서 V1 서버로 향하는 화살표는 ‘분석 미디어 · WebP + Opus’, 돌아오는 화살표는 ‘이벤트 메타데이터 · 촬영 시각’이다. V2의 같은 화살표는 PC 안의 루프백에 둔다. 원본 촬영 → 버퍼 → WebM은 두 장 모두 PC 안에서 끝난다.
+3. 원격 경계를 넘는 두 화살표를 따로 그린다. PC에서 V1 서버로 향하는 화살표는 ‘분석 미디어 · WebP + Opus’, 돌아오는 화살표는 ‘이벤트 메타데이터 · 촬영 시각’이다. V2에서는 분석 입력을 앱 내부 큐로 보내고 반응 이벤트를 같은 앱의 세션으로 돌려준다. 원본 촬영 → 버퍼 → WebM은 두 장 모두 PC 안에서 끝난다.
 4. 배포 그림에는 확인한 수준을 붙인다. 팀 main, AWS 배포, 이전 RunPod 실증, 로컬 CPU 재생 시험 범위를 구별한다. AWS 배포에서 RDS 이력 저장은 켜져 있다.
 
 **원본과 근거**

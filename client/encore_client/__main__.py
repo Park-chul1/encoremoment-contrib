@@ -6,7 +6,7 @@ import sys
 from .clock import monotonic_ms
 from .live import send_mic_clock_on_start
 from .platform_support import default_event_db
-from .session.session import RECONNECT_DELAYS_MS, DeliveryLog, ScenarioDriver, Session, load_scenario
+from .session.session import RECONNECT_DELAYS_MS, DeliveryLog, ScenarioDriver, Session, load_scenario, new_session_id
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,9 +22,10 @@ class SessionMaker:
     ``Session`` (for example a test's ``transport_factory``).
     """
 
-    def __init__(self, url, log_path=None, *, live=True, mic_clock=False, **options):
+    def __init__(self, url, log_path=None, *, live=True, mic_clock=False, device=None, **options):
         self.url = url
         self.log_path = log_path
+        self.device = device
         self.options = options
         self.live = live  # microphone on at Start, reconnect after a drop (EM-20); a scenario is neither
         self.microphone_on_start = live
@@ -33,9 +34,13 @@ class SessionMaker:
         self.current = None
 
     def __call__(self, session_id=None):
+        options = self.options
+        if self.device:
+            session_id = session_id or new_session_id()
+            options = dict(options, transport_factory=lambda _: self.device.transport(session_id))
         session = Session(self.url, session_id, log=DeliveryLog(self.log_path),
                           microphone_on_start=self.microphone_on_start,
-                          reconnect_delays_ms=RECONNECT_DELAYS_MS if self.live else None, **self.options)
+                          reconnect_delays_ms=RECONNECT_DELAYS_MS if self.live and not self.device else None, **options)
         if self.mic_clock:
             send_mic_clock_on_start(session, monotonic_ms)
         if self.anchor is not None:
@@ -55,7 +60,7 @@ def main(argv=None):
     parser.add_argument("--demo", action="store_true", help="start a local contract fixture server")
     parser.add_argument("--scenario", type=Path, help="contract scenario for demo or external fake server")
     parser.add_argument("--server", default="ws://127.0.0.1:8765")
-    parser.add_argument("--profile", choices=("v1",), help="prefer WebP and Opus for remote inference")
+    parser.add_argument("--profile", choices=("v1", "v2"), help="v1: remote inference with WebP and Opus; v2: on-device inference")
     parser.add_argument("--camera-codec", choices=("rgb", "jpeg", "webp"), help="preferred analysis image codec")
     parser.add_argument("--webp-quality", type=int, choices=(75, 80, 87), default=87,
                         help="WebP analysis image quality when negotiated (default: %(default)s)")
@@ -81,16 +86,22 @@ def main(argv=None):
     parser.add_argument("--mic", action="store_true",
                         help="capture the PC's default microphone on Start")
     parser.add_argument("--local-server", choices=("loudness", "yamnet", "device"),
-                        help="start a session server inside the app with this model instead of using --server; "
-                             "device: the fine-tuned YAMNet and MediaPipe network")
+                        help="use a built-in detector; "
+                             "device: run the fine-tuned models via the V2 in-process queue")
     parser.add_argument("--models", type=Path, metavar="FOLDER",
-                        help="with --local-server device: its model folder (server/tools/model_folder.py)")
+                        help="with --profile v2 or --local-server device: its model folder (server/tools/model_folder.py)")
     parser.add_argument("--face-python", metavar="PYTHON",
-                        help="with --local-server device: Python inside the MediaPipe environment (without it: sound only)")
+                        help="with --profile v2 or --local-server device: Python inside the MediaPipe environment (without it: sound only)")
     parser.add_argument("--trigger", action="append", metavar="REACTION=LEVEL",
                         help="with --local-server: detector trigger level, e.g. laughter=0.6 (repeatable)")
     args = parser.parse_args(argv)
-    if args.profile and (args.local_server or args.demo or args.scenario):
+    if args.profile == "v2":
+        if args.local_server not in (None, "device"):
+            parser.error("--profile v2 requires the device detector")
+        args.local_server = "device"
+    if args.local_server == "device" and (args.camera_codec not in (None, "rgb") or args.audio_codec not in (None, "pcm")):
+        parser.error("on-device analysis uses raw RGB and PCM")
+    if args.profile == "v1" and (args.local_server or args.demo or args.scenario):
         parser.error("--profile v1 requires a live server connection")
     if args.video and (args.no_player or args.headless):
         parser.error("video requires the graphical GStreamer player")
@@ -143,8 +154,9 @@ def main(argv=None):
             except (OSError, RuntimeError, ValueError) as exc:
                 if args.local_server != "device":
                     raise
-                parser.exit(2, f"cannot start the device server: {exc}\n")
-            print(f"[encore] built-in session server: {local.model_name}, {local.config.name}", flush=True)
+                parser.exit(2, f"cannot start the on-device detector: {exc}\n")
+            runtime_name = "on-device queue" if args.local_server == "device" else "built-in session server"
+            print(f"[encore] {runtime_name}: {local.model_name}, {local.config.name}", flush=True)
         if args.demo:
             from .session.fake_server import FakeServer
             server = FakeServer(scenario, port=0, interval_s=0.05).start()
@@ -157,9 +169,10 @@ def main(argv=None):
         url = server.url if server else (local.url if local else args.server)
         mic_clock = args.no_player and scenario is None
         maker = SessionMaker(url, args.log, event_db=args.event_db, live=scenario is None, mic_clock=mic_clock,
+                             device=local if args.local_server == "device" else None,
                              webp_quality=args.webp_quality,
-                             camera_codec=args.camera_codec or ("webp" if args.profile else "rgb"),
-                             audio_codec=args.audio_codec or ("opus" if args.profile else "pcm"))
+                             camera_codec=args.camera_codec or ("webp" if args.profile == "v1" else "rgb"),
+                             audio_codec=args.audio_codec or ("opus" if args.profile == "v1" else "pcm"))
         session = maker(scenario["session_id"] if scenario else args.session_id)
         driver = ScenarioDriver(session, scenario) if scenario else None
         mic = None
@@ -270,7 +283,8 @@ def main(argv=None):
                 workspace.sensing.setText(f"Microphone unavailable: {exc}")
             else:
                 workspace.live_microphone = source
-                where = f"built-in {local.model_name} server" if local else url
+                where = (f"on-device ({local.model_name})" if args.local_server == "device" else
+                         f"built-in {local.model_name} server" if local else url)
                 workspace.sensing.setText(
                     f"Start enables microphone analysis at {where}. "
                     "Enable camera to record and share audience frames."
