@@ -164,6 +164,20 @@ xychart-beta
 
 <a id="on-device"></a>
 
+### Audio latency and CPU kernels
+
+A local performance branch (`7c9d5e9`) tested 500, 200 and 100 ms microphone packets with the same 975 ms model window, 480 ms hop and two camera samples per second. Each condition replayed one 12-second isolated laugh three times. Onset was the first nonzero PCM sample.
+
+| Audio packet | V2 onset to OPEN, median | V1 WebP + Opus application bytes, offline |
+|---|---:|---:|
+| 500 ms | 987.2 ms | 156,918 |
+| 200 ms | **891.5 ms** | 164,904 |
+| 100 ms | 885.2 ms | 178,895 |
+
+200 ms saved 95.7 ms for 5.1% more bytes on this fixture. All nine runs produced one laughter OPEN. On this branch NumPy views each PCM window as 15,600 little-endian int16 samples and computes the DC-removed RMS using a float64 standard deviation. Its CPU p95 fell from 0.872 to 0.016 ms per window (512 warm calls). Shorter packets account for most of the measured latency gain. The shipping default remains 500 ms.
+
+A separate x86-64 microbenchmark found a second opportunity in WebSocket masking. For a 172,800-byte RGB payload, the existing integer conversion and XOR took 398 µs median versus 4.13 µs with the native `websockets.speedups.apply_mask` function. This measures one buffer operation. A deployment trial must check complete frame timing on the target CPU. [Bilingual CPU journal](https://swe-encore.github.io/encoremoment/cpu.html#latency-kernels)
+
 ## 📺 Why V2 Must Fit LG Hardware
 
 The goal is to run the same flow where people actually watch together: an **LG smart TV**, the **CLOiD home robot**, or an **LG gram** laptop. None of them has a datacenter GPU.
