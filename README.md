@@ -37,9 +37,9 @@ The client samples a 320×180 frame and 16 kHz mono audio for analysis. The API 
 
 ### V2 · On-device
 
-![V2 architecture. The desktop app sends raw samples over a local WebSocket to a CPU detector on the same PC. YAMNet scores audio and a MediaPipe helper scores faces.](docs/images/architecture-v2-runtime.png)
+![V2 on-device design. The camera and microphone feed a local rolling buffer and a CPU detector using YAMNet and MediaPipe. The diagram labels the client-to-detector connection “direct call”.](docs/images/architecture-v2-runtime.png)
 
-The app starts its own detector on `127.0.0.1`. Raw RGB and PCM samples travel over that loopback WebSocket and stay on the PC. YAMNet runs in the local service, and a helper process runs MediaPipe Face Landmarker with the team’s trained head. Both versions use the same decision logic and event format, with thresholds tuned for each model set.
+The diagram shows a direct call. The desktop implementation uses a loopback WebSocket on `127.0.0.1` to carry RGB frames, PCM audio, and reaction events between the client and detector. All three stay on the viewer’s PC. YAMNet runs in the local service, and a helper process runs MediaPipe Face Landmarker with the team’s trained head. Both versions use the same decision logic and event format, with thresholds tuned for each model set.
 
 **How an event becomes a clip.** **OPEN** protects footage from 15 s before the trigger. **UPDATE** (a repeat detection of the same event) extends the end by 5 s. **FINAL** marks the end of detection, and the PC writes the WebM once the post-event footage exists. Example: first trigger at 1:40 → 1:25–1:50; a re-trigger at 1:44 → 1:25–1:55. A clip is at most 60 s.
 
