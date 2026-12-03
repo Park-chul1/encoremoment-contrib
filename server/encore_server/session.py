@@ -157,6 +157,7 @@ class ServerSession:
                 active = self.detector.open.get("laughter")
                 smile = (frame.faces or {}).get(rules.face)
                 out.append({"kind": "demo_scores", "laughter": frame.scores.get("laughter", 0),
+                            "camera_generation": camera_generation, "received_image_ms": image_ms,
                             "scores": {r: frame.scores.get(r, 0) for r in self.detector.config.trigger},
                             "faces": frame.faces, "smile": smile, "face_detected": self.face_detected,
                             "face_chunk": self.face_chunk, "face_infer_ms": self.face_infer_ms,

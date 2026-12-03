@@ -19,6 +19,8 @@ The Encore Moment PC client (Python, PySide6, GStreamer). It currently contains 
 
 ## What the player does
 
+During a live desktop session, expand **Camera diagnostics** to compare the webcam with the latest frame the detector has acknowledged. [Frame receipts and camera preprocessing](../docs/camera-performance.md)
+
 - Plays a local video file (MP4/H.264+AAC, WebM, MKV, …) with play/pause, seek (slider, ←/→ = ±5 s), speed (0.5–2×) and Space to toggle.
 - Sends a **playback anchor** whenever playback changes: opened (paused at 0), play, pause, seek landed, speed change, end of file, and every 10 s while playing. Anchors are `playback_anchor` messages from [`contracts/`](../contracts/README.md). They are shown in the window and can be written to a JSON Lines file.
 - **Epochs** follow the contract: a new epoch on every seek and every new file; pause, resume and speed change keep the epoch. `AnchorTracker.map_time(capture_ms)` turns any capture time into `(epoch, content timecode)`, or `None` if no anchor existed yet (contract status `pending`).
