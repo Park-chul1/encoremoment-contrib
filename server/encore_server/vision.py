@@ -45,12 +45,16 @@ class FaceWorker(Worker):
 
     NAMES = {"smile": "mediapipe-face", "network": "mediapipe-network", "convnext": "convnext-face"}
 
-    def __init__(self, python, model, extra=None, *, kind="smile"):
+    def __init__(self, python, model, extra=None, *, kind="smile", device=None):
+        """``device`` (``convnext`` only): auto, cuda or cpu, see face_worker.ConvNext."""
         from .models import sha256_file, tagged
 
+        if device is not None and kind != "convnext":
+            raise ValueError(f"{kind} face model takes no device")
         self.sha256 = sha256_file(extra or model)  # the file that decides the scores
         self.name = tagged(self.NAMES[kind], self.sha256)  # in source.model of face-assisted events
-        super().__init__(python, "face_worker.py", kind, model, *([extra] if extra else []), what=f"{kind} face model")
+        args = [model, *([extra] if extra else []), *([device] if device else [])]
+        super().__init__(python, "face_worker.py", kind, *args, what=f"{kind} face model")
 
     def __call__(self, rgb):
         return self.ask(rgb)

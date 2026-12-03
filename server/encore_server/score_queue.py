@@ -126,7 +126,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     audio, face = SERVER.load(args.models, ast_python="/opt/ast/bin/python", ast_device="cuda:0",
-                              face_python="/opt/face/bin/python")
+                              face_python="/opt/face/bin/python", face_device="cuda")
     try:
         print(f"GPU worker ready: {audio.name}, {face.name}", flush=True)
         with ThreadPoolExecutor(max_workers=2) as pool:

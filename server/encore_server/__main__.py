@@ -58,7 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--redis-inference", action="store_true", help="use V1 scoring workers through ENCORE_REDIS_URL")
     ap.add_argument("--models", help="with --profile: its model folder (server/tools/model_folder.py)")
     ap.add_argument("--ast-python", help="with --profile server: Python inside the AST environment")
-    ap.add_argument("--ast-device", default="auto", help="auto (the GPU if there is one), cpu or cuda:N")
+    ap.add_argument("--ast-device", default="auto",
+                    help="auto (the GPU if there is one), cpu, cuda:N, or cpu-int8 (ast-int8.onnx, server/tools/ast_int8.py)")
+    ap.add_argument("--face-device", choices=("auto", "cuda", "cpu"),
+                    help="with --profile server: where ConvNeXt runs; cuda refuses to fall back to the CPU (default auto)")
     ap.add_argument("--model", choices=("yamnet", "loudness"),
                     help="yamnet (the default, needs TensorFlow) or loudness (a stand-in: any loud sound is laughter)")
     ap.add_argument("--host", default="127.0.0.1")
@@ -135,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                 model, face = queues(redis_db)
             else:
                 model, face = profile.load(args.models, ast_python=args.ast_python, ast_device=args.ast_device,
-                                           face_python=args.face_python)
+                                           face_python=args.face_python, face_device=args.face_device)
             config, rules = profile.config, profile.rules(args.demo_quiet_ms)
         else:
             model = load_model(args.model, yamnet_path=args.yamnet_path)

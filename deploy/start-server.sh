@@ -8,10 +8,11 @@ case "${ENCORE_MODEL:-loudness}" in
         ;;
     server)
         # Loading the AST runs one real window on this device before opening the socket.
-        device=auto
-        if [ "${ENCORE_REQUIRE_GPU:-0}" = 1 ]; then device=cuda:0; fi
+        device=auto face=auto
+        if [ "${ENCORE_REQUIRE_GPU:-0}" = 1 ]; then device=cuda:0 face=cuda; fi
         set -- "$@" --profile server --models "${ENCORE_BUNDLE_DIR:-/bundle}" \
-            --ast-python /opt/ast/bin/python --ast-device "$device" --face-python /opt/face/bin/python
+            --ast-python /opt/ast/bin/python --ast-device "$device" \
+            --face-python /opt/face/bin/python --face-device "$face"
         ;;
     yamnet)
         cd "${ENCORE_BUNDLE_DIR:-/bundle}"

@@ -167,6 +167,15 @@ server through an SSH tunnel.
      --ast-python .venv-ast/bin/python --face-python .venv-face/bin/python
    ```
 
+   On a GPU host, use `server/requirements-face-convnext-gpu.txt` for `.venv-face` and add `--face-device cuda`:
+   the server then refuses to start if ConvNeXt would fall back to the CPU. The face worker prints
+   `convnext providers: ...` either way.
+
+   Without a GPU, the AST can run in int8 on the CPU (not yet validated on our clips). Install
+   `server/requirements-ast-int8.txt` in `.venv-ast`, run `server/tools/ast_int8.py export --models models-server`,
+   check it with `ast_int8.py compare --models models-server --clips DIR`, then start with `--ast-device cpu-int8`.
+   Events then name the model `ast-lora-int8@sha256:...`.
+
    It prints the models with their digests and the levels. `nvidia-smi` should show the AST process;
    `--ast-device cuda:0` refuses to start without a GPU instead of using the CPU.
 4. On the PC, open the tunnel and connect the desktop client with `--profile v1` to request WebP Q87 camera frames

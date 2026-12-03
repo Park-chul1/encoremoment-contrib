@@ -1,0 +1,8 @@
+# The face models of --profile server on a GPU host (the V1 image, deploy/Dockerfile). ConvNeXt runs on CUDA through
+# onnxruntime-gpu; its [cuda,cudnn] extras bring CUDA 12 and cuDNN 9 as wheels, which face_worker.py loads with
+# onnxruntime.preload_dlls(), so the slim image needs no system CUDA. The plain requirements-face-convnext.txt runs
+# on the CPU and stays the measured reference. Without this file the image once ran ConvNeXt on the CPU of a T4 host.
+onnxruntime-gpu[cuda,cudnn]==1.22.0
+nvidia-cublas-cu12~=12.0
+opencv-contrib-python-headless==4.11.0.86
+numpy==1.26.4

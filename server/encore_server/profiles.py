@@ -56,8 +56,10 @@ class Profile:
             if digest and found != digest:
                 raise ValueError(f"{path}: SHA-256 {found}, expected {digest}")
 
-    def load(self, folder, *, ast_python=None, ast_device="auto", face_python=None):
-        """The sound model, and the face model or None without ``face_python``."""
+    def load(self, folder, *, ast_python=None, ast_device="auto", face_python=None, face_device=None):
+        """The sound model, and the face model or None without ``face_python``.
+
+        ``face_device``: auto, cuda or cpu for ConvNeXt (``server``); None leaves the worker's default (auto)."""
         from .models import AstModel, YamnetModel
         from .vision import FaceWorker
 
@@ -71,7 +73,8 @@ class Profile:
             return sound, None
         files = {"convnext": ("yunet.onnx", "convnext.onnx"), "network": ("face_landmarker.task", "mediapipe-head.json")}
         try:
-            return sound, FaceWorker(face_python, *(folder / f for f in files[self.face]), kind=self.face)
+            options = {"device": face_device} if self.face == "convnext" else {}
+            return sound, FaceWorker(face_python, *(folder / f for f in files[self.face]), kind=self.face, **options)
         except BaseException:
             close(sound)
             raise

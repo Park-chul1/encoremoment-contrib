@@ -100,19 +100,34 @@ class MediaPipeNetwork:
 
 
 class ConvNext:
-    """YuNet finds the faces; the ONNX file takes uint8 crops and gives their scores. CUDA when onnxruntime has it."""
+    """YuNet finds the faces; the ONNX file takes uint8 crops and gives their scores.
 
-    def __init__(self, yunet, convnext, threads=2):
+    ``device``: ``auto`` uses CUDA when onnxruntime can, ``cuda`` refuses to start on the CPU, ``cpu`` never tries.
+    onnxruntime falls back to the CPU without an error when it cannot load CUDA or cuDNN, so the worker says which
+    provider it got, and ``cuda`` checks it: the V1 image once ran ConvNeXt on the CPU of its GPU host unnoticed.
+    """
+
+    def __init__(self, yunet, convnext, device="auto", threads=2):
         import cv2
         import onnxruntime as ort
 
+        if device not in ("auto", "cuda", "cpu"):
+            raise ValueError(f"face device {device!r}: use auto, cuda or cpu")
         cv2.setNumThreads(threads)
         self.cv2 = cv2
         self.net = cv2.FaceDetectorYN.create(yunet, "", (WIDTH, HEIGHT), 0.6, 0.3, 50)
         options = ort.SessionOptions()
         options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
-        wanted = ("CUDAExecutionProvider", "CPUExecutionProvider")
-        self.run = ort.InferenceSession(convnext, options, providers=[p for p in wanted if p in ort.get_available_providers()])
+        wanted = ("CPUExecutionProvider",) if device == "cpu" else ("CUDAExecutionProvider", "CPUExecutionProvider")
+        providers = [p for p in wanted if p in ort.get_available_providers()]
+        if "CUDAExecutionProvider" in providers and hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()  # CUDA and cuDNN from the nvidia-* wheels of onnxruntime-gpu[cuda,cudnn]
+        self.run = ort.InferenceSession(convnext, options, providers=providers)
+        self.providers = list(getattr(self.run, "get_providers", lambda: providers)())
+        print(f"convnext providers: {', '.join(self.providers)}", file=sys.stderr, flush=True)
+        if device == "cuda" and "CUDAExecutionProvider" not in self.providers:
+            raise RuntimeError("ConvNeXt is not on the GPU: install onnxruntime-gpu[cuda,cudnn] "
+                               "(server/requirements-face-convnext-gpu.txt)")
         self.run.run(None, {"faces": np.zeros((1, CROP, CROP, 3), np.uint8)})  # a bad file fails here
 
     def __call__(self, rgb):

@@ -15,6 +15,7 @@ import numpy as np
 WINDOW_SAMPLES = 15_600
 RATE = 16_000
 OUTPUTS = ("laughter", "scream", "gasp", "cheering", "applause", "shout")
+INT8_FILE = "ast-int8.onnx"  # next to the adapter; server/tools/ast_int8.py makes it
 
 
 def cut_positions(pe, freq, time_, keep, cat=np.concatenate):
@@ -76,6 +77,42 @@ class Ast:
         return {name: float(v) for name, v in zip(OUTPUTS, scores, strict=True)}
 
 
+class AstInt8:
+    """The same AST exported to ONNX with int8 weights (server/tools/ast_int8.py), on the CPU (``cpu-int8``).
+
+    Same features and outputs as ``Ast``; only the network's arithmetic differs. Its scores move by a few hundredths
+    at most, so check a new file against fp32 on real clips (``ast_int8.py compare``) before trusting the levels.
+    """
+
+    def __init__(self, weights, model, threads=2):
+        import onnxruntime as ort
+        from transformers import ASTFeatureExtractor
+        from transformers.utils import is_speech_available
+
+        if not is_speech_available():
+            raise RuntimeError("install torchaudio: without it transformers computes other spectrograms")
+        options = ort.SessionOptions()
+        options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
+        self.run = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
+        self.input = self.run.get_inputs()[0].name
+        frames = int(self.run.get_inputs()[0].shape[1])
+        self.features = ASTFeatureExtractor.from_pretrained(weights, max_length=frames, local_files_only=True)
+        self(bytes(2 * WINDOW_SAMPLES))  # a wrong file fails here, and the first real window is not slow
+
+    def __call__(self, pcm):
+        wave = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
+        x = np.asarray(self.features([wave], sampling_rate=RATE, return_tensors="np")["input_values"], np.float32)
+        scores = self.run.run(None, {self.input: x})[0][0]
+        return {name: float(v) for name, v in zip(OUTPUTS, scores, strict=True)}
+
+
+def load(weights, adapter, device):
+    """``cpu-int8``: the int8 file next to the adapter; anything else: the fp32 AST on that device."""
+    if device == "cpu-int8":
+        return AstInt8(Path(weights), Path(adapter).with_name(INT8_FILE))
+    return Ast(Path(weights), Path(adapter), device)
+
+
 def serve(model, source, out):
     """Answer every window on ``source`` with one JSON line until it ends."""
     out.write("ready\n")
@@ -90,7 +127,7 @@ def main(argv):
     out = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)  # what a library prints must not be taken for a result
     weights, adapter, device = argv
-    serve(Ast(Path(weights), Path(adapter), device), sys.stdin.buffer, out)
+    serve(load(weights, adapter, device), sys.stdin.buffer, out)
 
 
 if __name__ == "__main__":
