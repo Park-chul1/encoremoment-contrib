@@ -7,13 +7,13 @@ flowchart TB
     cap["Desktop camera and microphone"] --> ring["Local rolling disk buffer"]
     cap --> path{"Inference profile"}
     path -->|V1 · remote WebSocket| heavy["Server · AST and ConvNeXt"]
-    path -->|V2 · loopback WebSocket| light["Device · YAMNet and MediaPipe"]
+    path -->|V2 · in-process queue| light["Device · YAMNet and MediaPipe"]
     heavy --> events["EM-11 reaction events"]
     light --> events
     events -->|Capture timestamps| export["GStreamer WebM export"]
     ring --> export
     events -->|Accepted by client| local["Client SQLite delivery log"]
-    events -.->|Optional FINAL history| outbox["Server SQLite outbox"]
+    heavy -.->|Optional FINAL history| outbox["Server SQLite outbox"]
     outbox --> pg["PostgreSQL"]
 ```
 
@@ -32,14 +32,14 @@ The online rules combine strong sound, or weaker sound with the corresponding fa
 
 [Measured upload sizes at Q87, Q80 and Q75](v1-upload-quality.md) · [GPU deployment on Compose or Kubernetes](../deploy/README.md#run-the-fine-tuned-v1-profile-on-a-gpu)
 
-## What crosses the connection
+## How the desktop and detector exchange data
 
 | Direction | Message | Purpose |
 |---|---|---|
-| PC → detector | Paired camera sample and audio chunk, or audio only | V1 with `--profile v1` requests WebP Q87 and 24 kbps Opus. Use `--webp-quality 80` or `75` to reduce the image payload. Older peers fall back independently to JPEG/RGB and PCM. V2 exchanges RGB and PCM over loopback. |
+| PC → detector | Paired camera sample and audio chunk, or audio only | V1 with `--profile v1` requests WebP Q87 and 24 kbps Opus. Use `--webp-quality 80` or `75` to reduce the image payload. Older peers fall back independently to JPEG/RGB and PCM. V2 queues the raw PCM and optional RGB frame directly in the desktop app. |
 | Detector → PC | `event_update` | Each revision carries an event ID, phase, reaction, intensity and capture timestamps. OPEN starts an event, repeat detections can produce UPDATE, and FINAL closes it. The PC exports once the post-trigger interval is available. |
 | Detector → PC | `control_ack`, `demo_scores` | Sensor controls receive acknowledgements. Eligible analysis windows can also deliver live scores for the UI. |
 
 Client SQLite records local session activity. WebM files and the JSON clip index remain on the PC. With server history enabled, finalized event metadata enters a durable server-side SQLite outbox and is written to PostgreSQL, including the Amazon RDS option. [Wire contract](../contracts/README.md) · [Server history](../deploy/README.md)
 
-For V2, the app can start its own device service with `--local-server device --models PATH --face-python PYTHON`. A separately started loopback service is also supported.
+Start V2 with `--profile v2 --models PATH --face-python PYTHON`. The earlier `--local-server device` option selects the same in-process worker. Up to two media chunks can wait while inference runs. When a third arrives, it replaces the oldest waiting chunk. Reaction events return to the desktop session in memory.

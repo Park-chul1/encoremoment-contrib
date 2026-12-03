@@ -90,6 +90,10 @@ class ServerSession:
             msg = json.loads(text)
         except ValueError:
             msg = None
+        return self.on_message(msg)
+
+    def on_message(self, msg) -> list[dict[str, Any]]:
+        """Apply a desktop control or anchor and return its replies."""
         if (not isinstance(msg, dict) or msg.get("kind") not in PC_TO_SERVER
                 or msg.get("kind") == "audio_chunk" or msg.get("session_id") != self.session_id
                 or schema_errors(msg)):
@@ -103,21 +107,31 @@ class ServerSession:
     def on_audio(self, data: bytes) -> list[dict[str, Any]]:
         """A binary audio frame from the PC. Runs the model on every complete window."""
         try:
-            rgb = None
+            image = None
             magic = data[:4]
             if magic in (MAGIC, JPEG_MAGIC, WEBP_MAGIC):
-                camera_generation, image_ms, rgb, data = unpack_pair(data)
-                if camera_generation != self._camera_generation():
-                    raise ValueError("stale camera")
-                if self.face_model is None or self.view.camera_generation_at(image_ms) != camera_generation:
-                    rgb = None  # independently admitted microphone audio is still usable
+                generation, image_ms, rgb, data = unpack_pair(data)
+                image = (generation, image_ms, rgb)
             header, pcm = decode_audio_frame(data)
         except ValueError:
             self.invalid += 1
             return []
-        if header.get("session_id") != self.session_id or schema_errors(header):
+        return self.on_samples(header, pcm, image, magic=magic)
+
+    def on_samples(self, header, pcm, image=None, *, magic=MAGIC) -> list[dict[str, Any]]:
+        """Admit one microphone chunk and its optional camera sample, then run inference."""
+        if (header.get("kind") != "audio_chunk" or header.get("session_id") != self.session_id
+                or schema_errors(header) or len(pcm) != 2 * header["samples"]):
             self.invalid += 1
             return []
+        rgb = None
+        if image is not None:
+            camera_generation, image_ms, rgb = image
+            if camera_generation != self._camera_generation():
+                self.invalid += 1
+                return []
+            if self.face_model is None or self.view.camera_generation_at(image_ms) != camera_generation:
+                rgb = None  # independently admitted microphone audio is still usable
         if self._apply(header)[0] != "applied":
             return []  # old microphone generation (R8) or a retried chunk
         out = []
@@ -183,9 +197,11 @@ class ServerSession:
             return self._commit(self.detector.close_all())
         return []
 
-    def end(self) -> list[dict[str, Any]]:
-        """The PC ended the session: close what is open."""
+    def end(self, *, wait_for_face=False) -> list[dict[str, Any]]:
+        """Finalize events. A device worker can also drain its last use of the shared face model."""
         self._reset_media()
+        if wait_for_face and self.pending_face is not None:
+            wait([self.pending_face[2]])
         return self._commit(self.detector.close_all())
 
     # ---- internals ---------------------------------------------------------------
