@@ -57,7 +57,7 @@ class DeploymentTests(unittest.TestCase):
             python.chmod(0o755)
             env = os.environ | {"PATH": f"{folder}:{os.environ['PATH']}", "ENCORE_MODEL": "server",
                                 "ENCORE_BUNDLE_DIR": "/bundle with spaces", "ENCORE_HISTORY": "1"}
-            for gpu, device in (("1", "cuda:0"), ("0", "auto")):
+            for gpu, device, face in (("1", "cuda:0", "cuda"), ("0", "auto", "auto")):
                 with self.subTest(gpu=gpu):
                     started = subprocess.run(["sh", str(ROOT / "deploy/start-server.sh")],
                                              env=env | {"ENCORE_REQUIRE_GPU": gpu}, capture_output=True,
@@ -66,7 +66,7 @@ class DeploymentTests(unittest.TestCase):
                         "-m", "encore_server", "--host", "0.0.0.0", "--port", "8765",
                         "--profile", "server", "--models", "/bundle with spaces",
                         "--ast-python", "/opt/ast/bin/python", "--ast-device", device,
-                        "--face-python", "/opt/face/bin/python", "--record-history",
+                        "--face-python", "/opt/face/bin/python", "--face-device", face, "--record-history",
                     ])
 
     @unittest.skipIf(sys.platform == "win32", "POSIX container termination")

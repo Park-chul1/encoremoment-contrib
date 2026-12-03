@@ -300,6 +300,49 @@ def test_convnext_gets_the_crops_the_tools_make(monkeypatch):
     assert model(frame) is None
 
 
+def test_convnext_says_which_provider_it_got_and_cuda_refuses_the_cpu(monkeypatch, capsys):
+    cv2 = types.ModuleType("cv2")
+    cv2.setNumThreads = lambda n: None
+    cv2.FaceDetectorYN = types.SimpleNamespace(create=lambda *args: object())
+    monkeypatch.setitem(sys.modules, "cv2", cv2)
+    preloaded = []
+
+    class Session:
+        got = ["CPUExecutionProvider"]  # what onnxruntime does when CUDA or cuDNN cannot be loaded
+
+        def __init__(self, path, options, providers):
+            self.asked = providers
+            Session.made = self
+
+        def get_providers(self):
+            return [p for p in self.got if p in self.asked]
+
+        def run(self, names, inputs):
+            return [np.zeros((len(inputs["faces"]), 2), np.float32)]
+
+    ort = types.ModuleType("onnxruntime")
+    ort.SessionOptions, ort.InferenceSession = types.SimpleNamespace, Session
+    ort.get_available_providers = lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    ort.preload_dlls = lambda: preloaded.append(True)
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+
+    assert face_worker.ConvNext("yunet.onnx", "convnext.onnx").providers == ["CPUExecutionProvider"]
+    assert preloaded and "convnext providers: CPUExecutionProvider" in capsys.readouterr().err
+    with pytest.raises(RuntimeError, match="not on the GPU"):
+        face_worker.ConvNext("yunet.onnx", "convnext.onnx", "cuda")
+    Session.got = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert face_worker.ConvNext("yunet.onnx", "convnext.onnx", "cuda").providers == Session.got
+    assert face_worker.ConvNext("yunet.onnx", "convnext.onnx", "cpu").providers == ["CPUExecutionProvider"]
+    assert Session.made.asked == ["CPUExecutionProvider"]
+    with pytest.raises(ValueError):
+        face_worker.ConvNext("yunet.onnx", "convnext.onnx", "gpu")
+
+
+def test_only_convnext_takes_a_face_device(scripted):
+    with pytest.raises(ValueError, match="takes no device"):
+        vision.FaceWorker(sys.executable, "face.task", kind="smile", device="cuda")
+
+
 # ---- sound ----------------------------------------------------------------------------------------------
 
 def test_the_ast_is_cut_to_a_second_as_the_tools_do():

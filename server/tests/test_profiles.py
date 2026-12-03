@@ -292,11 +292,18 @@ def test_the_server_profile_runs_ast_and_convnext(start, monkeypatch, tmp_path, 
     assert sound.args == ("/ast/python", tmp_path / "ast", tmp_path / "ast-lora.safetensors", "cuda:0")
     face = options["face_model"]
     assert face.args == ("/face/python", tmp_path / "yunet.onnx", tmp_path / "convnext.onnx")
-    assert face.options == {"kind": "convnext"}
+    assert face.options == {"kind": "convnext", "device": None}
     assert config == SERVER.config and options["rules"] == SERVER.rules(5000)
     assert sound.closed and face.closed
     said = capsys.readouterr().out
     assert "rolling fusion: scream >= 0.7 or scream >= 0.35 with startled >= 0.5 for 1 equivalent hops in 5 s; quiet 5000 ms" in said
+
+
+def test_the_server_profile_can_require_convnext_on_the_gpu(start, monkeypatch, tmp_path):
+    small(SERVER, monkeypatch, tmp_path)
+    assert start("--profile", "server", "--models", tmp_path, "--ast-python", "/ast/python",
+                 "--face-python", "/face/python", "--face-device", "cuda") == 0
+    assert App.made[2]["face_model"].options == {"kind": "convnext", "device": "cuda"}
 
 
 def test_the_device_profile_runs_the_fine_tuned_yamnet_and_without_a_face_only_sound(start, monkeypatch, tmp_path, capsys):
