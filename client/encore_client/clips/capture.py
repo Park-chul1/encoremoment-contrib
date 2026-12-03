@@ -37,9 +37,9 @@ class GstCamera:
         # Both branches share this camera and clock. Only the small RGB branch
         # drops stale samples. Dropping encoded buffers would damage a fragment.
         self.pipeline = Gst.parse_launch(
-            f"{source} name=camera ! {decode} ! videoconvert ! videoscale ! "
+            f"{source} name=camera ! {decode} ! "
             "videorate name=cadence drop-only=true skip-to-first=true max-duplication-time=100000000 ! "
-            "video/x-raw,format=I420,width=640,height=360,framerate=(fraction)[1/1,10/1] ! tee name=t "
+            "videoconvert ! videoscale ! video/x-raw,format=I420,width=640,height=360,framerate=(fraction)[1/1,10/1] ! tee name=t "
             "t. ! queue ! vp8enc deadline=1 keyframe-max-dist=10 target-bitrate=600000 ! "
             "splitmuxsink name=ring max-size-time=1000000000 send-keyframe-requests=true "
             "async-finalize=true muxer-factory=webmmux "

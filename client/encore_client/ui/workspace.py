@@ -22,6 +22,7 @@ from ..sensing.state import CameraState
 from ..session.panel import SessionPanel
 from ..session.session import STARTED, Conn
 from .camera_panel import CameraPanel
+from .capture_monitor import CaptureMonitor
 from .formatting import format_ms
 from .highlights import HighlightsPanel
 from .stage import HighlightList, HighlightTiles, clock, duration_text, most_frequent, reaction_name, stat_box
@@ -245,6 +246,13 @@ class Workspace(QWidget):
         self.live_list = HighlightList(limit=5)
         self.live_list.play_requested.connect(self.play_clip)
         inner.addWidget(self.live_list)
+        self.capture_monitor = None
+        if self.recorder is not None:
+            self.capture_monitor = CaptureMonitor()
+            toggle, monitor = self._section("Camera diagnostics", self.capture_monitor)
+            inner.addWidget(toggle)
+            inner.addWidget(monitor)
+            toggle.toggled.connect(lambda _on: self._refresh_monitor())
         page.layout().addWidget(body)
         return page
 
@@ -445,6 +453,16 @@ class Workspace(QWidget):
         self.session_panel.end()
         self.refresh()
 
+    def _refresh_monitor(self):
+        if self.capture_monitor is None:
+            return
+        visible = self.capture_monitor.isVisible()
+        if self.session.monitor_frames and not visible:
+            self.session.clear_frame_receipts()
+        self.session.monitor_frames = visible
+        if visible:
+            self.capture_monitor.refresh(self.recorder, self.session)
+
     def refresh(self):
         if self.camera is not None and self.session.state not in ACTIVE:
             self.camera.stop_for_session_end()   # the session ended or dropped out of Start
@@ -511,6 +529,7 @@ class Workspace(QWidget):
         if self.stage.currentWidget() is not page:
             self.stage.setCurrentWidget(page)
             _fit_stack(self.stage)
+        self._refresh_monitor()
         idle = page in (self.idle_page, self.library_page)   # no event table before Start (or over the library)
         self.events_toggle.setHidden(idle)
         self.events_box.setHidden(idle or not self.events_toggle.isChecked())
