@@ -155,3 +155,116 @@ def test_linux_microphone_chunks_leave_within_a_tenth_of_a_second_of_their_end()
     lags = [sent - (capture + CHUNK_MS) for sent, capture in session.sent]
     assert len(lags) >= 14
     assert max(lags) <= 100, f"chunks left {min(lags)}-{max(lags)} ms after their end ({period_ms} ms reads)"
+
+
+def test_detector_receipt_matches_the_uploaded_frame_and_expires_on_sensor_or_connection_change():
+    import json
+    from encore_server.session import ServerSession
+
+    now = [1000]
+    session = Session("ws://unused", "receipt-test", clock=lambda: now[0])
+    server = ServerSession(session.session_id, lambda _: {}, face_model=lambda _: None)
+    replies = []
+
+    class DetectorLink:
+        def send(self, data):
+            if isinstance(data, bytes):
+                replies.extend(server.on_audio(data))
+            else:
+                server.on_text(data)
+            return True
+
+    session._transport = DetectorLink()
+    session._on_open()
+    session.set_sensor("microphone", True)
+    session.set_sensor("camera", True)
+
+    def capture(start, end):
+        color = (start // 500) % 256
+        return session.view.sensors["camera"].generation, end - 1, bytes([color]) * RGB_BYTES
+
+    session.camera_frame = capture
+
+    def send(start):
+        now[0] = start + 550
+        assert session.send_audio(bytes(16000), start)
+        return capture(start, start + 500)
+
+    send(1000)
+    send(1500)
+    ignored = replies.pop()
+    assert ignored["kind"] == "demo_scores" and ignored["received_image_ms"] == 1999
+    session.monitor_frames = True
+    session._on_message(json.dumps(ignored))
+    assert session.confirmed_image is None  # the diagnostics were folded at capture
+
+    first = send(2000)
+    older = replies.pop()
+    latest = send(2500)
+    receipt = replies.pop()
+    for diagnostic in ({"kind": "demo_scores"}, dict(receipt, camera_generation=99)):
+        session._on_message(json.dumps(diagnostic))
+    assert session.confirmed_image is None
+    session._on_message(json.dumps(receipt))
+    assert session.confirmed_image == latest and session.image_reply_ms == now[0] - latest[1]
+    session._on_message(json.dumps(older))
+    assert session.confirmed_image != first and session.confirmed_image == latest
+
+    session.set_sensor("camera", False)
+    session._on_message(json.dumps(receipt))
+    assert session.confirmed_image is None
+    session.set_sensor("camera", True)
+    send(3500)
+    send(4000)  # the camera restart resets the detector's rolling audio window
+    session._on_message(json.dumps(replies[-1]))
+    assert session.confirmed_image is not None
+    session._set_state(Conn.DISCONNECTED)
+    session._on_message(json.dumps(replies[-1]))
+    assert session.confirmed_image is None and session.image_reply_ms is None
+
+
+def test_live_screen_shows_only_confirmed_frames_and_clears_when_folded(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QPushButton, QWidget
+    from encore_client.ui.workspace import Workspace
+
+    app = QApplication.instance() or QApplication([])
+    # Opening clip playback would probe the host audio device in this camera-only test.
+    class ClipList(QWidget):
+        def __init__(self, index, **kwargs):
+            super().__init__()
+            self.clips = []
+            self.player = SimpleNamespace(stop=lambda: None)
+
+        def sync(self):
+            pass
+
+    monkeypatch.setattr("encore_client.ui.workspace.ClipPanel", ClipList)
+    session = Session("ws://unused", "preview-test")
+    workspace = Workspace(session, None, tmp_path / "clips.json", recorder_factory=DesktopRecorder)
+    try:
+        session.state = Conn.CONNECTED
+        workspace.show()
+        workspace.refresh()
+        app.processEvents()
+        toggle = next(button for button in workspace.live_page.findChildren(QPushButton)
+                      if "Camera diagnostics" in button.text())
+        assert not toggle.isChecked() and not session.monitor_frames
+        toggle.click()
+        assert session.monitor_frames
+        session.set_sensor("camera", True)
+        session.set_sensor("microphone", True)
+        frame = (1, 1000, bytes(RGB_BYTES))
+        monkeypatch.setattr(workspace.recorder, "latest_face", lambda: frame)
+        monitor = workspace.capture_monitor
+        workspace.refresh()
+        assert not monitor.local.image.isNull() and monitor.received.image.isNull()
+        session.confirmed_image, session.image_reply_ms = frame, 123
+        workspace.refresh()
+        assert not monitor.received.image.isNull() and "123 ms" in monitor.status.text()
+        toggle.click()
+        assert not session.monitor_frames and session.confirmed_image is None
+        assert monitor.local.image.isNull() and monitor.received.image.isNull()
+    finally:
+        workspace.shutdown()
+        workspace.close()

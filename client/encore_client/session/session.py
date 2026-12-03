@@ -388,6 +388,11 @@ class Session:
         # in that span as (generation, capture ms, 320x180 RGB), or None.
         self.camera_frame: Callable[[int, int], tuple[int, int, bytes] | None] | None = None
         self._last_camera_frame: tuple[int, int] | None = None
+        self.monitor_frames = False
+        # At the default cadence eight uploads cover about four seconds of delayed replies.
+        self._sent_images: deque[tuple[int, int, bytes]] = deque(maxlen=8)
+        self.confirmed_image: tuple[int, int, bytes] | None = None
+        self.image_reply_ms: int | None = None
         self._gap_since_ms: int | None = None
 
     # ---- user actions ----------------------------------------------------------
@@ -500,6 +505,8 @@ class Session:
         self.view.receive("pc->server", msg)
         if msg["kind"] == "control_update":
             self.controls.append(msg)
+            if msg["sensor"] in ("microphone", "camera"):
+                self.clear_frame_receipts()
         return self._transmit(msg)
 
     def send_audio(self, pcm: bytes, capture_ms: int, aec: str = "off") -> bool:
@@ -610,6 +617,8 @@ class Session:
         if ok:
             if paired is not None:
                 self._last_camera_frame = paired
+                if self.monitor_frames:
+                    self._sent_images.append(captured)
             self.view.receive("pc->server", header)
             self.audio_sent += 1
             self.log.write("out", msg=header, media_bytes=audio_size + image_bytes, wire_bytes=len(frame),
@@ -810,7 +819,14 @@ class Session:
             self.log.write("in_bad", text=text[:200])
             return
         if msg.get("kind") == "demo_scores":
-            # Per-window diagnostics from a multimodal server are not contract events.
+            key = msg.get("camera_generation"), msg.get("received_image_ms")
+            if self.monitor_frames and all(type(n) is int for n in key):
+                for sent in reversed(self._sent_images):
+                    if sent[:2] == key and (self.confirmed_image is None or key > self.confirmed_image[:2]):
+                        self.confirmed_image = sent
+                        self.image_reply_ms = self._clock() - sent[1]
+                        break
+            # Legacy diagnostics have no receipt. Neither form participates in replay.
             return
         self.log.write("in", msg=msg)
         self.view.receive("server->pc", msg)
@@ -834,7 +850,13 @@ class Session:
             self.state is Conn.CONNECTED and (bool(self.view.buffered)
                                               or getattr(self._transport, "backlogged", False)))
 
+    def clear_frame_receipts(self) -> None:
+        self._sent_images.clear()
+        self.confirmed_image = self.image_reply_ms = None
+
     def _set_state(self, state: Conn) -> None:
+        if state is not Conn.CONNECTED:
+            self.clear_frame_receipts()
         self.state = state
         self.state_since_ms = self._clock()
         if state is not Conn.DISCONNECTED:
