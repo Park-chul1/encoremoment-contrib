@@ -44,6 +44,7 @@ jobs:
           PY
           cp "$work/out/main.pdf" documents/encore_moment_submission_cd.pdf
           pdfinfo documents/encore_moment_submission_cd.pdf
+          test "$(pdfinfo documents/encore_moment_submission_cd.pdf | awk '/^Pages:/ {print $2}')" = 17
           if grep -E '(undefined references|Citation .+ undefined|Reference .+ undefined|Overfull .+box)' "$work/out/main.log"; then exit 1; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
