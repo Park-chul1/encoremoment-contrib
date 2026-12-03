@@ -519,3 +519,48 @@ def test_the_ast_uses_the_gpu_if_there_is_one_and_needs_torchaudio(torch, monkey
     sys.modules["transformers.utils"].is_speech_available = lambda: False
     with pytest.raises(RuntimeError, match="torchaudio"):
         ast_worker.Ast("weights", "adapter", "auto")
+
+
+# ---- the int8 AST ---------------------------------------------------------------------------------------
+
+def test_the_int8_tool_judges_at_the_server_profiles_levels():
+    import ast_int8
+    from encore_server.profiles import SERVER
+
+    assert ast_int8.LEVELS == SERVER.levels
+    assert ast_int8.HOP == audio.HOP_SAMPLES and ast_int8.WINDOW_SAMPLES == audio.WINDOW_SAMPLES
+
+
+def test_the_int8_ast_is_named_by_its_own_file(scripted):
+    (scripted / "ast_worker.py").write_text(ECHO.replace("int(sys.argv[1])", str(2 * audio.WINDOW_SAMPLES)))
+    (scripted / "ast-lora.safetensors").write_bytes(b"adapter")
+    (scripted / "ast-int8.onnx").write_bytes(b"int8")
+    model = models.AstModel(sys.executable, scripted, scripted / "ast-lora.safetensors", "cpu-int8")
+    try:
+        assert model.name == models.tagged("ast-lora-int8", models.sha256_file(scripted / "ast-int8.onnx"))
+    finally:
+        model.close()
+
+
+def test_the_worker_loads_the_int8_file_next_to_the_adapter(monkeypatch):
+    made = []
+    monkeypatch.setattr(ast_worker, "AstInt8", lambda *a: made.append(("int8", *a)))
+    monkeypatch.setattr(ast_worker, "Ast", lambda *a: made.append(("fp32", *a)))
+    ast_worker.load("w", "folder/ast-lora.safetensors", "cpu-int8")
+    ast_worker.load("w", "folder/ast-lora.safetensors", "cuda:0")
+    assert made == [("int8", Path("w"), Path("folder/ast-int8.onnx")),
+                    ("fp32", Path("w"), Path("folder/ast-lora.safetensors"), "cuda:0")]
+
+
+def test_the_int8_comparison_counts_windows_and_changed_decisions():
+    import ast_int8
+
+    def model(shift):
+        return lambda pcm: {name: (.8 if name == "laughter" else .1) + shift for name in ast_worker.OUTPUTS}
+
+    clip = np.zeros(audio.WINDOW_SAMPLES + 2 * audio.HOP_SAMPLES, "<i2")
+    result = ast_int8.compare(model(0), model(.06), [("a.wav", clip), ("short.wav", clip[:100])], ast_int8.LEVELS)
+    assert result["windows"] == 4  # three windows, and a short clip padded to one
+    assert result["max_diff"] == pytest.approx(.06)
+    assert result["decision_flips"]["laughter"] == {"strong": 4, "assisted": 0}  # .8 -> .86 crosses .85
+    assert result["decision_flips"]["scream"] == {"strong": 0, "assisted": 0}

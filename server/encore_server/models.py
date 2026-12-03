@@ -114,11 +114,19 @@ class YamnetModel:
 
 
 class AstModel(Worker):
-    """The fine-tuned AST (``weights``: the published model's folder, ``adapter``: ast-lora.safetensors)."""
+    """The fine-tuned AST (``weights``: the published model's folder, ``adapter``: ast-lora.safetensors).
+
+    ``device`` ``cpu-int8`` runs ast-int8.onnx from the adapter's folder instead (server/tools/ast_int8.py); events
+    then name that file, so int8 scores are never taken for the measured fp32 ones.
+    """
 
     def __init__(self, python, weights, adapter, device: str = "auto") -> None:
-        self.sha256 = sha256_file(adapter)
-        self.name = tagged("ast-lora", self.sha256)
+        if device == "cpu-int8":
+            self.sha256 = sha256_file(Path(adapter).with_name("ast-int8.onnx"))
+            self.name = tagged("ast-lora-int8", self.sha256)
+        else:
+            self.sha256 = sha256_file(adapter)
+            self.name = tagged("ast-lora", self.sha256)
         super().__init__(python, "ast_worker.py", weights, adapter, device, what="AST")
 
     def __call__(self, pcm: bytes) -> dict[str, float]:

@@ -1,0 +1,5 @@
+# The fine-tuned AST with int8 weights on a CPU (--ast-device cpu-int8, server/tools/ast_int8.py): the AST
+# environment plus ONNX Runtime. onnx is needed only to export and quantize ast-int8.onnx.
+-r requirements-ast.txt
+onnxruntime==1.22.0
+onnx==1.17.0

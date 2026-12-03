@@ -183,6 +183,10 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 | Face | YuNet + ConvNeXt-Tiny: `convnext.onnx` ≈110 MB, 24–71 ms on 2 CPU threads | MediaPipe Face Landmarker + a **1,858-weight** head (a few dozen KB) |
 | Budget per 0.48 s window | Too heavy for a shared TV CPU | Fits with room to spare on a desktop CPU |
 
+**AST in int8 on a CPU (2026-12-03, not yet validated on our clips).** With `--ast-device cpu-int8` the V1 sound model runs from `ast-int8.onnx`: the same merged AST, its linear layers quantized to int8 with ONNX Runtime ([`server/tools/ast_int8.py`](server/tools/ast_int8.py)). On 2 threads of an x86 cloud CPU the worker answered a window in **27.5 ms instead of 103.5 ms (3.8× faster)**, and the file shrank from 341 MB to 87 MB. These timings used the AST's architecture with **random weights**, because our weights live on the team server; speed does not depend on the weights, but accuracy does. Scores moved by at most 0.027 on those weights. Before int8 replaces fp32 anywhere, `ast_int8.py compare` must show on our evaluation clips that no event changes at the server levels. If it holds, V1's sound recall (76.4%) no longer needs a GPU: about 6% of two CPU threads per 0.48 s hop.
+
+**V1 face model on the GPU (2026-12-03).** The V1 image had installed the CPU build of ONNX Runtime, so ConvNeXt ran on two CPU threads of the T4 host; that is the likely cause of the 46.2 ms face time against 13.5 ms for sound below. The image now installs `onnxruntime-gpu` with its CUDA and cuDNN wheels ([`server/requirements-face-convnext-gpu.txt`](server/requirements-face-convnext-gpu.txt)), the face worker logs the provider it got, and with `ENCORE_REQUIRE_GPU=1` it refuses to start on the CPU. The new face time on AWS is still to be measured.
+
 **What we measured and what we did not.** V2 ran end-to-end on a PC CPU at 10 and 25 fps (faces in 87/87 windows, zero dropped audio). We have **not** run it on a TV or on CLOiD. YAMNet is a MobileNet that ports routinely to mobile NPUs, and both team heads are tiny, so V2 is the version we would port first; the port itself is future work.
 
 ---
@@ -322,11 +326,12 @@ client/encore_client/
 server/encore_server/
   server.py, stream.py, session.py      WebSocket session, replay cursor
   profiles.py                           V1 (`server`) and V2 (`device`) model sets
-  ast_worker.py, face_worker.py         V1 GPU sound worker and face worker
+  ast_worker.py, face_worker.py         V1 GPU sound worker (or int8 on a CPU) and face worker
   audio.py, vision.py, fusion.py        sound and face scoring, EM-11 rules
   detector.py, history.py               events, optional PostgreSQL history
 server/tools/kaggle/                    training notebooks 1–6
 server/tools/model_folder.py            assembles a model folder and checks SHA-256
+server/tools/ast_int8.py                exports the int8 AST and compares it with fp32
 contracts/                              message schema, fixtures, clip-window reference rules
 server/encore_server/score_queue.py     Redis Streams scoring jobs for the V1 GPU worker
 deploy/aws-v1/                          AWS stack, rollout over SSM, RDS check
