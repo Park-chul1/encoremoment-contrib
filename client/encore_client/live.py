@@ -68,16 +68,14 @@ def parse_triggers(items: list[str] | None) -> dict[str, float]:
 
 
 def start_local_server(model_name: str, overrides: dict[str, float], *, models=None, face_python=None):
-    """Start the bench's built-in session server; returns it (``.url``, ``.stop()``). ``device`` is the version of the
-    app that needs no server: its models come from the folder ``models``."""
+    """Load the in-process V2 detector or start a loopback server for a bench model."""
     from .bench.local import LocalServer, default_triggers, import_server
 
     import_server()
     if model_name == "device":
-        from encore_server.profiles import DEVICE
+        from .session.device import DeviceRuntime
 
-        model, face = DEVICE.load(models, face_python=face_python)
-        return LocalServer(model, profile=DEVICE, face_model=face)
+        return DeviceRuntime(models, face_python)
     from encore_server.models import load_model
 
     triggers = default_triggers() | overrides

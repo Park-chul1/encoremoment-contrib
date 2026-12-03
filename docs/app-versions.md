@@ -1,7 +1,7 @@
 # The two versions of the app
 
-Both versions run the same server program and the same rules. They differ in their models (`--profile`,
-`server/encore_server/profiles.py`).
+Both versions use the same reaction detector and event format. The desktop selects the runtime with
+`--profile v1` (remote WebSocket) or `--profile v2` (in-process queue). The model sets and thresholds are defined in `server/encore_server/profiles.py`.
 
 | | `server` | `device` |
 |---|---|---|
@@ -102,7 +102,7 @@ This evaluation records the original Kaggle study. For the subsequent GPU test o
 
 They are not in the repository. `server/tools/model_folder.py` puts a profile's folder together: it downloads the
 published files at pinned versions, takes the fine-tuned ones from the notebooks' outputs, and checks every SHA-256.
-The server checks them again at each start.
+The profile loader checks them again at each start.
 
 | Profile | File | From |
 |---|---|---|
@@ -121,23 +121,21 @@ The server checks them again at each start.
 
 ## Running the device version
 
-On the user's computer, with Python 3.12 and the environments of [server/README.md](../server/README.md) and
-[deploy/models](../deploy/models/README.md) (`requirements-yamnet.txt`, `deploy/models/requirements-face.txt`):
+Run the desktop app with Python 3.12 and the assembled `models-device` folder. Install the client and `server/requirements-yamnet.txt` in the app environment and `deploy/models/requirements-face.txt` in the face helper’s environment. [Client setup](../client/README.md) · [Model dependencies](../deploy/models/README.md)
+
+```sh
+PYTHONPATH=client .venv/bin/python -m encore_client --profile v2 --no-player --mic \
+  --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
+```
+
+The session queues raw PCM and optional RGB frames for a local inference worker. Leave out `--face-python` for sound only. Existing commands using `--local-server device` select the same runtime.
+
+For tools that need a WebSocket endpoint, start the device models as a separate service and connect the tool to its URL.
 
 ```sh
 PYTHONPATH=server .venv-server/bin/python -m encore_server --profile device --models models-device \
-  --face-python .venv-face/bin/python
+  --face-python "$PWD/.venv-face/bin/python"
 ```
-
-or inside the client:
-
-```sh
-cd client
-../.venv/bin/python -m encore_client --no-player --mic --local-server device --models ../models-device \
-  --face-python ../.venv-face/bin/python
-```
-
-Leave out `--face-python` to use sound only. Nothing leaves the computer.
 
 ## Running the server version on AWS
 

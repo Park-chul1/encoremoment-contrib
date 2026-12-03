@@ -567,65 +567,79 @@ class Session:
         mic = self.view.sensors["microphone"]
         if not mic.enabled or header.get("generation") != mic.generation:
             return False
-        use_opus = (self.state is Conn.CONNECTED and self._can_encode_opus
-                    and getattr(self._transport, "supports_audio_opus", False))
-        frame = encode_audio_frame(header, pcm, opus=use_opus)
-        audio_size = len(pcm)
-        if use_opus:
-            header_bytes, = struct.unpack_from("!I", frame, 4)
-            audio_size = len(frame) - 8 - header_bytes
-        camera = self.view.sensors["camera"]
-        image_bytes = 0
-        paired = None
-        if self.state is Conn.CONNECTED and camera.enabled and self.camera_frame is not None:
-            start_ms = header["capture_ms"]
-            end_ms = start_ms + -(-header["samples"] * 1000 // header["sample_rate"])  # rounded up
-            captured = self.camera_frame(start_ms, end_ms)
+        direct = getattr(self._transport, "send_samples", None)
+        if len(pcm) != 2 * header.get("samples", -1) or not 0 < len(pcm) <= 2 * AUDIO_MAX_SAMPLES:
+            raise ValueError("PCM payload does not match the audio_chunk sample count")
+        captured = self._paired_camera(header)
+        if direct is not None:
+            ok = self.state is Conn.CONNECTED and direct(header, pcm, captured)
+            audio_size = len(pcm)
+            image_bytes = len(captured[2]) if captured else 0
+            wire_size = 0
+        else:
+            use_opus = (self.state is Conn.CONNECTED and self._can_encode_opus
+                        and getattr(self._transport, "supports_audio_opus", False))
+            frame = encode_audio_frame(header, pcm, opus=use_opus)
+            audio_size = len(pcm)
+            if use_opus:
+                header_bytes, = struct.unpack_from("!I", frame, 4)
+                audio_size = len(frame) - 8 - header_bytes
+            image_bytes = 0
             if captured is not None:
-                generation, image_ms, rgb = captured
-                offset = (image_ms - header["capture_ms"]) * header["sample_rate"]
-                if (0 <= offset < header["samples"] * 1000
-                        and generation == camera.generation == self.view.camera_generation_at(image_ms)
-                        and (self.state_since_ms is None or image_ms >= self.state_since_ms)
-                        and (self._last_camera_frame is None or (generation, image_ms) > self._last_camera_frame)
-                        and len(rgb) == 320 * 180 * 3):
-                    prefix = struct.pack("!IQ", generation, image_ms)
-                    codec = self._camera_encoding()
-                    if codec != "rgb":
-                        from PIL import Image
-                        encoded = io.BytesIO()
-                        try:
-                            pixels = Image.frombytes("RGB", (320, 180), rgb)
-                            if codec == "webp":
-                                pixels.save(encoded, format="WEBP", quality=self.webp_quality, method=4)
-                            else:
-                                pixels.save(encoded, format="JPEG", quality=85, subsampling=2)
-                        except OSError as exc:
-                            self.log.write("camera_encode_error", reason=str(exc))
-                        else:
-                            image = encoded.getvalue()
-                            image_bytes = len(image)
-                            magic = b"EMW1" if codec == "webp" else b"EMJ1"
-                            frame = magic + prefix + struct.pack("!I", image_bytes) + image + frame
-                    else:
-                        image_bytes = len(rgb)
-                        frame = b"EMV1" + prefix + rgb + frame
-                    if image_bytes:
-                        paired = (generation, image_ms)
-        ok = self.state is Conn.CONNECTED and self._transport is not None
-        ok = ok and self._transport.send(frame)
+                frame, image_bytes = self._pack_camera(captured, frame)
+            ok = self.state is Conn.CONNECTED and self._transport is not None and self._transport.send(frame)
+            wire_size = len(frame)
         if ok:
-            if paired is not None:
-                self._last_camera_frame = paired
+            if image_bytes:
+                self._last_camera_frame = captured[:2]
                 if self.monitor_frames:
                     self._sent_images.append(captured)
             self.view.receive("pc->server", header)
             self.audio_sent += 1
-            self.log.write("out", msg=header, media_bytes=audio_size + image_bytes, wire_bytes=len(frame),
-                           image_sent=paired is not None)
+            self.log.write("out", msg=header, media_bytes=audio_size + image_bytes, wire_bytes=wire_size,
+                           image_sent=bool(image_bytes))
         else:
             self.audio_dropped += 1
         return ok
+
+    def _paired_camera(self, header):
+        camera = self.view.sensors["camera"]
+        if self.state is not Conn.CONNECTED or not camera.enabled or self.camera_frame is None:
+            return None
+        start_ms = header["capture_ms"]
+        end_ms = start_ms + -(-header["samples"] * 1000 // header["sample_rate"])
+        captured = self.camera_frame(start_ms, end_ms)
+        if captured is not None:
+            generation, image_ms, rgb = captured
+            offset = (image_ms - start_ms) * header["sample_rate"]
+            if (0 <= offset < header["samples"] * 1000
+                    and generation == camera.generation == self.view.camera_generation_at(image_ms)
+                    and (self.state_since_ms is None or image_ms >= self.state_since_ms)
+                    and (self._last_camera_frame is None or (generation, image_ms) > self._last_camera_frame)
+                    and len(rgb) == 320 * 180 * 3):
+                return generation, image_ms, bytes(rgb)
+        return None
+
+    def _pack_camera(self, captured, frame):
+        generation, image_ms, rgb = captured
+        prefix = struct.pack("!IQ", generation, image_ms)
+        codec = self._camera_encoding()
+        if codec == "rgb":
+            return b"EMV1" + prefix + rgb + frame, len(rgb)
+        from PIL import Image
+        encoded = io.BytesIO()
+        try:
+            pixels = Image.frombytes("RGB", (320, 180), rgb)
+            if codec == "webp":
+                pixels.save(encoded, format="WEBP", quality=self.webp_quality, method=4)
+            else:
+                pixels.save(encoded, format="JPEG", quality=85, subsampling=2)
+        except OSError as exc:
+            self.log.write("camera_encode_error", reason=str(exc))
+            return frame, 0
+        image = encoded.getvalue()
+        magic = b"EMW1" if codec == "webp" else b"EMJ1"
+        return magic + prefix + struct.pack("!I", len(image)) + image + frame, len(image)
 
     def set_sensor(
         self,
@@ -680,7 +694,9 @@ class Session:
 
     def _transmit(self, msg: dict[str, Any]) -> bool:
         ok = self.state is Conn.CONNECTED and self._transport is not None
-        ok = ok and self._transport.send(json.dumps(msg, ensure_ascii=False))
+        if ok:
+            direct = getattr(self._transport, "send_control", None)
+            ok = direct(msg) if direct else self._transport.send(json.dumps(msg, ensure_ascii=False))
         if ok:
             self.sent += 1
             self.log.write("out", msg=msg)
@@ -726,9 +742,10 @@ class Session:
                 if self.lost:
                     self._give_up()
                     break  # the transport is closed; what is left of it is not read
-            elif what == "closed":
+            elif what in ("closed", "failed"):
                 if self.state is Conn.DISCONNECTED:
                     continue  # already scheduled recovery for a missing cursor
+                self.lost = self.lost or what == "failed"
                 self.log.write("closed", reason=data)
                 if self.state is Conn.ENDING:
                     self._end_when_settled(stream_closed=True)  # nothing more will arrive
@@ -804,14 +821,14 @@ class Session:
         self.reason = LOST_SESSION
         self._set_state(Conn.DISCONNECTED)
 
-    def _on_message(self, text: str | bytes) -> None:
+    def _on_message(self, text: str | bytes | dict) -> None:
         self.received += 1
         if isinstance(text, bytes):  # the server sends JSON text only
             self.bad_messages += 1
             self.log.write("in_bad", text=f"<binary frame, {len(text)} bytes>")
             return
         try:
-            msg = json.loads(text)
+            msg = text if isinstance(text, dict) else json.loads(text)
         except ValueError:
             msg = None
         if not isinstance(msg, dict):
