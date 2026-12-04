@@ -67,7 +67,9 @@ upper limit for both.
 | cheering (85) | 74 → 82 | 67 → 155 | 54 → 65 | 71 → 152 |
 | applause (100) | 81 → 87 | 86 → 145 | 69 → 76 | 77 → 166 |
 
-Today's server finds 104 laughter, 78 scream and 22 gasp clips, and does not detect cheering or applause.
+Today's server finds 104 laughter, 78 scream and 22 gasp clips. It is not set up for cheering or applause, but
+published YAMNet scores both: at levels chosen on the dev clips with EM-11's rule (section 6) it finds 44 cheering and 58
+applause clips.
 
 Faces, at these levels (the four conditions together; clips of people that no model trained on):
 
@@ -92,7 +94,7 @@ This evaluation records the original Kaggle study. For the subsequent GPU test o
 - The numbers count clips, so a clip of several events counts once. The one hop that is enough for scream and gasp was
   set with the rules, not measured.
 - MediaPipe hardly finds a face far from the camera (1 % of the frames in the `far` condition), YuNet finds it in all.
-- The server's models were not run on a GPU host yet. On Kaggle's T4, AST
+- These timings come from Kaggle, before the GPU test on RunPod. On Kaggle's T4, AST
   took 11 ms per window (there is one every 480 ms) and ConvNeXt 10 ms per frame. On two CPU threads AST needs 129 to
   141 ms, YuNet and ConvNeXt 24 ms with one face and 71 ms with four.
 - Licences: FSD50K (some clips non-commercial), CelebA and RAVDESS (non-commercial) are not settled for use outside the

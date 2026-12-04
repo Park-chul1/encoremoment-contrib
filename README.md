@@ -59,7 +59,7 @@ Each microphone chunk goes directly into a queue in the desktop app, paired with
 
 ## 🧠 What Fine-tuning Bought Us
 
-We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe's smile score** for faces. They found fewer than half of the laughs and could not detect cheering or applause at all. We trained four models in **Kaggle Notebooks** on public datasets, then measured each on held-out clips and people exactly as the server runs them.
+We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe's smile score** for faces. They found fewer than half of the laughs, and the original server did not listen for cheering or applause, although YAMNet scores both and finds about half of those clips. We trained four models in **Kaggle Notebooks** on public datasets, then measured each on clips and people kept out of training, the way the server sees them.
 
 | Version · input | Training data | What we trained | Kaggle notebook |
 |---|---|---|---|
@@ -75,12 +75,14 @@ We started from the off-the-shelf models in the Submission B design: published *
 | Laughter (236 clips) | 104 (44%) | **170 (72%)** | 135 (57%) |
 | Scream (113) | 78 (69%) | **84 (74%)** | 74 (65%) |
 | Gasp (43) | 22 (51%) | **32 (74%)** | 27 (63%) |
-| Cheering (85) | not detected | **74 (87%)** | 54 (64%) |
-| Applause (100) | not detected | **81 (81%)** | 69 (69%) |
-| **All five (577)** | **204 (35.4%)** | **441 (76.4%)** | **359 (62.2%)** |
+| Cheering (85) | 44 (52%)\* | **74 (87%)** | 54 (64%) |
+| Applause (100) | 58 (58%)\* | **81 (81%)** | 69 (69%) |
+| **All five (577)** | **306 (53.0%)** | **441 (76.4%)** | **359 (62.2%)** |
 
-- **V1 doubles recall** (35.4% → 76.4%) and the laughter gain is significant (p < .0001). Ranking quality (AP) rose most where the baseline was weakest: gasp .223 → .611, laughter .633 → .840.
-- **V2 gains +26.8 points** with the same network, the same input and the same 6 ms per window as the published model. At the baseline's false-event budget it also opens **fewer false events** than the baseline on all three original reactions (laughter 98 → 74, scream 113 → 55, gasp 215 → 175).
+\* The original server was not set up for cheering or applause, but published YAMNet scores both. These two cells use levels chosen on the dev clips with the study's rule ([EM-11](docs/em-11-model-comparison.md), section 6); V1 and V2 use the app's own rule for these two ([rules](docs/app-versions.md)), so these rows compare only roughly. On laughter, scream and gasp all three models work at the same false-event budget: 204 of 392 clips (52.0%) for the baseline, 286 (73.0%) for V1, 236 (60.2%) for V2.
+
+- **V1 finds 23.4 points more** (53.0% → 76.4%), and the laughter gain is significant (44% → 72%, p < .0001). At the baseline's false-event budget it opens fewer false screams and gasps (113 → 37, 215 → 100) but slightly more false laughs (98 → 104). Ranking quality (AP) rose most where the baseline was weakest: gasp .223 → .611, laughter .633 → .840.
+- **V2 gains 9.2 points** (53.0% → 62.2%) with the same network, the same input and the same 6 ms per window as the published model. The laughter gain is significant (44% → 57%, p < .0001); it finds 4 fewer screams (not significant). At the baseline's false-event budget it also opens **fewer false events** than the baseline on all three original reactions (laughter 98 → 74, scream 113 → 55, gasp 215 → 175).
 
 ### Face: smiles found vs. false opens (people never seen in training)
 
@@ -90,7 +92,7 @@ We started from the off-the-shelf models in the Submission B design: published *
 | **V1 · ConvNeXt-Tiny** | **231 (90%)** | 426 (18%) |
 | **V2 · MediaPipe + head** | 139 (54%) | **239 (10%)** |
 
-Both face models cut false opens (−34% and −63%). V1 also finds more faces. V2 finds fewer, which is acceptable because **a face never opens a reaction on its own**; it only lets a weaker sound count, so a wrong face is the more expensive error.
+Both face models cut false opens (−34% and −63%). V1 also finds more, including faces far from the camera, where MediaPipe finds a face in only 1% of frames. V2 finds fewer, which is acceptable because **a face never opens a reaction on its own**; it only lets a weaker sound count, so a wrong face is the more expensive error.
 
 [Audio study (EM-11)](docs/em-11-model-comparison.md) · [Face study](docs/face-models.md) · [Rules and thresholds](docs/app-versions.md)
 
@@ -142,13 +144,13 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 
 | | V1 · server models | V2 · on-device models |
 |---|---|---|
-| Sound | AST: ≈87 M params. **141 ms per window on 2 CPU threads** (needs a GPU: 11 ms on a T4) | YAMNet: **3.7 M params, 6.1 ms per window on 2 CPU threads** (23× faster) |
+| Sound | AST: ≈85 M params. **141 ms per window on 2 CPU threads** (needs a GPU: 11 ms on a T4) | YAMNet: **3.7 M params, 6.1 ms per window on 2 CPU threads** (23× faster) |
 | Face | YuNet + ConvNeXt-Tiny: `convnext.onnx` ≈110 MB, 24–71 ms on 2 CPU threads | MediaPipe Face Landmarker + a **1,858-weight** head (a few dozen KB) |
 | Budget per 0.48 s window | Too heavy for a shared TV CPU | Fits with room to spare on a desktop CPU |
 
 **AST in int8 on a CPU (2026-12-03, not yet validated on our clips).** With `--ast-device cpu-int8` the V1 sound model runs from `ast-int8.onnx`: the same merged AST, its linear layers quantized to int8 with ONNX Runtime ([`server/tools/ast_int8.py`](server/tools/ast_int8.py)). On 2 threads of an x86 cloud CPU the worker answered a window in **27.5 ms instead of 103.5 ms (3.8× faster)**, and the file shrank from 341 MB to 87 MB. These timings used the AST's architecture with **random weights**, because our weights live on the team server; speed does not depend on the weights, but accuracy does. Scores moved by at most 0.027 on those weights. Before int8 replaces fp32 anywhere, `ast_int8.py compare` must show on our evaluation clips that no event changes at the server levels. If it holds, V1's sound recall (76.4%) no longer needs a GPU: about 6% of two CPU threads per 0.48 s hop.
 
-**V1 face model on the GPU (2026-12-03).** The V1 image had installed the CPU build of ONNX Runtime, so ConvNeXt ran on two CPU threads of the T4 host; that is the likely cause of the 46.2 ms face time against 13.5 ms for sound below. The image now installs `onnxruntime-gpu` with its CUDA and cuDNN wheels ([`server/requirements-face-convnext-gpu.txt`](server/requirements-face-convnext-gpu.txt)), the face worker logs the provider it got, and with `ENCORE_REQUIRE_GPU=1` it refuses to start on the CPU. The new face time on AWS is still to be measured.
+**V1 face model on the GPU (2026-12-03).** V1 had installed the CPU build of ONNX Runtime, so ConvNeXt ran on two CPU threads even on a GPU host; that is the likely cause of the 46.2 ms face time against 13.5 ms for sound measured on RunPod (below). The image now installs `onnxruntime-gpu` with its CUDA and cuDNN wheels ([`server/requirements-face-convnext-gpu.txt`](server/requirements-face-convnext-gpu.txt)), the face worker logs the provider it got, and with `ENCORE_REQUIRE_GPU=1` it refuses to start on the CPU. The new face time on AWS is still to be measured.
 
 **What we measured and what we did not.** The December 1 V2 build ran end-to-end over loopback on a PC CPU at 10 and 25 fps (faces in 87/87 windows, zero dropped audio). We have **not** run it on a TV or on CLOiD. YAMNet is a MobileNet that ports routinely to mobile NPUs, and both team heads are tiny, so V2 is the version we would port first; the port itself is future work.
 
@@ -171,7 +173,7 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 | Model update | Swap files on the server once | Ship to every device | V1 easier |
 | Fits LG TV / CLOiD | No | **Designed to** (not yet ported) | |
 
-**The trade in one sentence:** V2 gives up about **14 points of sound recall and 36 points of face recall**, and in return sends **zero bytes**, needs **no GPU**, works **offline**, and opens **44% fewer false face matches**. Both versions are still far ahead of the off-the-shelf baseline (35.4% sound recall). We kept both because they answer different deployments: V1 where a home has bandwidth and the service runs a GPU, V2 where the device is the product.
+**The trade in one sentence:** V2 gives up about **14 points of sound recall and 36 points of face recall**, and in return sends **zero bytes**, needs **no GPU**, works **offline**, and opens **44% fewer false face matches**. Both versions still find more than the off-the-shelf baseline (53.0% sound recall). We kept both because they answer different deployments: V1 where a home has bandwidth and the service runs a GPU, V2 where the device is the product.
 
 ---
 
@@ -185,7 +187,7 @@ Each row was a real fork in the project. The linked documents keep the measureme
 |---|---|---|
 | Server or device? | One server design (Submission B) | **Both share the same reaction rules and event format.** Choose `--profile v1` for the remote GPU or `--profile v2` for local CPU inference. The desktop records the clips in either mode. |
 | Fine-tune all of YAMNet or only its head? | `yamnet-full` and `yamnet-head` | **Head only.** Full fine-tuning found more laughs (65%) but opened *more* false laughs (132 vs 98) and screams (189 vs 113). The head was the only variant that beat the baseline on both recall and false events |
-| Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because thresholds came from one fold with 12 gasp clips. We traced it, retrained five fold models, and chose thresholds on all 2,790 dev clips. The second run passed except one condition (104 vs 98 false laughs), which we accepted and recorded |
+| Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because thresholds came from one fold with 12 gasp clips. We traced it, trained four more fold models so that each of the 2,790 dev clips was scored by a model that never saw it, and chose thresholds on all of them. The second run passed except one condition (104 vs 98 false laughs), which we accepted and recorded |
 | Which face model? | ConvNeXt-Tiny, a network on MediaPipe values | **Neither passed the bar we set before running them.** We use them because they open wrongly far less than MediaPipe's smile, and we restricted faces to *supporting* a sound, never opening one |
 | How small can the upload be? | RGB → JPEG → WebP + Opus, Q87/Q80/Q75 | **WebP Q87 + Opus 24 kbps by default.** Q75 saves another 31% but its effect on expression accuracy is unmeasured, so it stays opt-in |
 | Where do clips live? | Server-side storage in early drafts | **Only on the PC.** The server returns timestamps, not media. Optional server history stores FINAL metadata only |
