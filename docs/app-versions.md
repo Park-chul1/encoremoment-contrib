@@ -1,7 +1,8 @@
 # The two versions of the app
 
 Both versions use the same reaction detector and event format. The desktop selects the runtime with
-`--profile v1` (remote WebSocket) or `--profile v2` (in-process queue). The model sets and thresholds are defined in `server/encore_server/profiles.py`.
+`--profile v1` (remote WebSocket) or `--profile v2` (in-process queue), or offers both behind a switch in the window
+([switching](#switching-between-v1-and-v2-in-the-app)). The model sets and thresholds are defined in `server/encore_server/profiles.py`.
 
 | | `server` | `device` |
 |---|---|---|
@@ -138,6 +139,30 @@ For tools that need a WebSocket endpoint, start the device models as a separate 
 PYTHONPATH=server .venv-server/bin/python -m encore_server --profile device --models models-device \
   --face-python "$PWD/.venv-face/bin/python"
 ```
+
+## Switching between V1 and V2 in the app
+
+Give the app both a V1 server and the V2 model folder. `--profile` picks the version selected at launch, and V1 is the default:
+
+```sh
+PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765 \
+  --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
+```
+
+The header shows **V1 · Server | V2 · On-device**. Click one and the next **Start session** (or **New session** after
+End) uses it, with nothing to restart.
+
+- **During a session:** the switch shows the version in use and is locked until End. A new version means a new session,
+  with its own ID and highlights.
+- **Each button says if its version can run.** V1 shows **Checking…**, **Server** or **Unavailable**. The app asks
+  the server's `/readyz` every 3 seconds while no session runs. V2 shows **Loading…**, **On-device** or
+  **Unavailable**. The reason is in the button's tooltip and under Start.
+- **Loading V2:** the V2 models load in the background when the app starts, so choosing V2 later does not wait. If V2
+  is chosen before they are ready, Start waits. If they fail to load, V2 is disabled and V1 still works.
+- **V1 unavailable:** V1 stays selectable and Start stays enabled. The server may come back, and the session reports
+  its own connection.
+
+The switch is for the window. With `--headless`, `--demo`, `--scenario` or a bench `--local-server`, use one profile.
 
 ## Running the server version on AWS
 

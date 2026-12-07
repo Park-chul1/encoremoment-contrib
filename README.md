@@ -268,6 +268,10 @@ PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --profile 
 
 # V1 · AWS GPU: deploy once and keep the SSM port forward running (deploy/aws-v1/README.md), then connect
 PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765
+
+# Both: a V1 · Server | V2 · On-device switch at the top of the window picks the version of the next session
+PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765 \
+  --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
 ```
 
 Enable the camera in the app for face inference and clip recording. The V1 server has no login of its own: the GPU instance has no inbound ports, so reach it only through SSM port forwarding and never expose its port.

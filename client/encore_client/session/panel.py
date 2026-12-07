@@ -46,6 +46,7 @@ class SessionPanel(QWidget):
         self.session = session
         self.driver = driver
         self.require_anchor = require_anchor
+        self.start_blocked = None  # () -> why Start must wait, or None (the V1/V2 switch's models)
         self.restartable = restartable
         self._shown_rows: list[dict] | None = None
 
@@ -112,9 +113,10 @@ class SessionPanel(QWidget):
         s = self.session
         ready = not self.require_anchor or s.last_anchor is not None
         again = s.state is Conn.ENDED and self.restartable
-        self.start_btn.setEnabled((s.state is Conn.IDLE or again) and ready)
-        self.start_btn.setToolTip("Open a video before starting." if not ready
-                                  else "Start a new session with a new ID." if again else "")
+        blocked = self.start_blocked() if self.start_blocked is not None else None
+        self.start_btn.setEnabled((s.state is Conn.IDLE or again) and ready and not blocked)
+        self.start_btn.setToolTip("Open a video before starting." if not ready else blocked
+                                  or ("Start a new session with a new ID." if again else ""))
         self.end_btn.setEnabled(s.state in STARTED)
         self.title.setText(f"Session <b>{s.session_id}</b>")
         hint = ". Start session begins a new one." if again else ""

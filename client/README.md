@@ -99,6 +99,8 @@ PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --server w
 ```
 
 For on-device V2, launch the app with `--profile v2 --models FOLDER --face-python PYTHON`. It runs the detector in the app and passes it raw samples through a local queue. [V2 model setup](../docs/app-versions.md#running-the-device-version)
+
+To switch between V1 and V2 without relaunching, give both a server and the V2 models (`--profile v1 --server URL --models FOLDER`). The header then shows **V1 · Server | V2 · On-device**, and the next Start uses the version chosen. Each button says when its version is still loading or unavailable. [Switching versions](../docs/app-versions.md#switching-between-v1-and-v2-in-the-app)
 Click **Start session** to authorize the microphone, then **Enable camera** to authorize the webcam.
 If access was denied, enable the launching application in **System Settings → Privacy & Security → Camera / Microphone** and relaunch it.
 A packaged macOS app also needs `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` in its Info.plist.
@@ -248,6 +250,7 @@ The player tests generate their own clips with ffmpeg, play them headless, and c
 | `encore_client/session/session.py` | `Session` (connection state, send/receive, delivery log), `event_rows`, `ScenarioDriver`. No Qt |
 | `encore_client/session/ws.py` | Standard-library WebSocket transport for server sessions |
 | `encore_client/session/device.py` | V2 session worker and its two-chunk media queue |
+| `encore_client/session/versions.py` | The V1/V2 switch: which version the next session uses, and V2's background model load |
 | `encore_client/session/fake_server.py` | Plays the server side of a contract sample (development only) |
 | `encore_client/session/panel.py` | PySide6 panel: Start/End, connection status, event table |
 | `encore_client/session/contract.py` | Loads the shared receiver from `contracts/reference/` |

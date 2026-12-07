@@ -68,6 +68,12 @@ QWidget#workspace QPushButton#bigStart:disabled {{ background: #3a2321; border-c
 QWidget#workspace QPushButton#chip {{ border-radius: 14px; padding: 4px 12px; color: {MUTED}; background: {RAISED}; border: 1px solid {BORDER}; }}
 QWidget#workspace QPushButton#chip:checked {{ color: {TEXT}; border-color: #4a4a4a; background: #2e2e2e; }}
 QWidget#workspace QPushButton#chip:disabled {{ color: {FAINT}; background: #1c1c1c; }}
+QWidget#workspace QPushButton#version {{ border-radius: 12px; padding: 3px 10px; color: {MUTED}; background: transparent;
+    border: 1px solid {BORDER}; }}
+QWidget#workspace QPushButton#version:hover {{ color: {TEXT}; }}
+QWidget#workspace QPushButton#version:checked {{ color: {TEXT}; background: {RAISED}; border-color: {ACCENT_TEXT}; }}
+QWidget#workspace QPushButton#version:disabled {{ color: {FAINT}; background: transparent; }}
+QWidget#workspace QPushButton#version:checked:disabled {{ color: {TEXT}; background: {RAISED}; border-color: #4a4a4a; }}
 
 QWidget#workspace QPushButton#recToggle {{ background: transparent; border: 1px solid {REC_BORDER}; border-radius: 8px;
     color: {MUTED}; padding: 4px 10px; }}

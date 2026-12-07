@@ -9,6 +9,7 @@ from .platform_support import default_event_db
 from .session.session import RECONNECT_DELAYS_MS, DeliveryLog, ScenarioDriver, Session, load_scenario, new_session_id
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SERVER = "ws://127.0.0.1:8765"
 
 
 class SessionMaker:
@@ -22,10 +23,11 @@ class SessionMaker:
     ``Session`` (for example a test's ``transport_factory``).
     """
 
-    def __init__(self, url, log_path=None, *, live=True, mic_clock=False, device=None, **options):
+    def __init__(self, url, log_path=None, *, live=True, mic_clock=False, device=None, version=None, **options):
         self.url = url
         self.log_path = log_path
         self.device = device
+        self.version = version  # "v1" or "v2" with the V1/V2 switch (session/versions.py)
         self.options = options
         self.live = live  # microphone on at Start, reconnect after a drop (EM-20); a scenario is neither
         self.microphone_on_start = live
@@ -48,6 +50,11 @@ class SessionMaker:
         self.current = session
         return session
 
+    def use_runtime(self, version, url, device=None, **options):
+        """Make the next sessions with another version (the V1/V2 switch); the current one keeps its own."""
+        self.version, self.url, self.device = version, url, device
+        self.options = dict(self.options, **options)
+
     def send_anchor(self, msg):
         """Player callback: to the current session, and kept for the next one."""
         self.anchor = msg
@@ -59,8 +66,10 @@ def main(argv=None):
     parser.add_argument("video", nargs="?", help="controlled content video (Ubuntu/GStreamer)")
     parser.add_argument("--demo", action="store_true", help="start a local contract fixture server")
     parser.add_argument("--scenario", type=Path, help="contract scenario for demo or external fake server")
-    parser.add_argument("--server", default="ws://127.0.0.1:8765")
-    parser.add_argument("--profile", choices=("v1", "v2"), help="v1: remote inference with WebP and Opus; v2: on-device inference")
+    parser.add_argument("--server", help=f"V1 session server (default: {DEFAULT_SERVER})")
+    parser.add_argument("--profile", choices=("v1", "v2"),
+                        help="v1: remote inference with WebP and Opus; v2: on-device inference. "
+                             "With a server and --models, the window can switch between them: this is the first")
     parser.add_argument("--camera-codec", choices=("rgb", "jpeg", "webp"), help="preferred analysis image codec")
     parser.add_argument("--webp-quality", type=int, choices=(75, 80, 87), default=87,
                         help="WebP analysis image quality when negotiated (default: %(default)s)")
@@ -89,12 +98,25 @@ def main(argv=None):
                         help="use a built-in detector; "
                              "device: run the fine-tuned models via the V2 in-process queue")
     parser.add_argument("--models", type=Path, metavar="FOLDER",
-                        help="with --profile v2 or --local-server device: its model folder (server/tools/model_folder.py)")
+                        help="with --profile v2 or --local-server device: its model folder (server/tools/model_folder.py); "
+                             "with --profile v1 or --server too: the window's V1/V2 switch")
     parser.add_argument("--face-python", metavar="PYTHON",
-                        help="with --profile v2 or --local-server device: Python inside the MediaPipe environment (without it: sound only)")
+                        help="with --models: Python inside the MediaPipe environment (without it: sound only)")
     parser.add_argument("--trigger", action="append", metavar="REACTION=LEVEL",
                         help="with --local-server: detector trigger level, e.g. laughter=0.6 (repeatable)")
     args = parser.parse_args(argv)
+    # A server and a V2 model folder: the window's switch picks the version of each
+    # session (session/versions.py). The run's sessions start as V1's; Start swaps
+    # in V2's runtime when it is chosen.
+    switch = bool(args.models) and (args.profile == "v1" or args.server is not None)
+    first_version = None
+    if switch:
+        if args.local_server not in (None, "device") or args.demo or args.scenario:
+            parser.error("the V1/V2 switch is for live sessions: leave out --demo, --scenario and --local-server")
+        if args.headless:
+            parser.error("the V1/V2 switch is in the window; with --headless, use --profile v1 or --profile v2 alone")
+        first_version = "v2" if args.profile == "v2" or args.local_server == "device" else "v1"
+        args.profile, args.local_server = "v1", None
     if args.profile == "v2":
         if args.local_server not in (None, "device"):
             parser.error("--profile v2 requires the device detector")
@@ -117,8 +139,9 @@ def main(argv=None):
         parser.error("--local-server is for live sessions; it cannot be combined with --demo or --scenario")
     if args.trigger and args.local_server not in ("loudness", "yamnet"):
         parser.error("--trigger only applies to --local-server loudness or yamnet")
-    if (args.local_server == "device") != bool(args.models) or args.face_python and not args.models:
-        parser.error("--local-server device needs --models FOLDER; --models and --face-python are only for it")
+    if not switch and ((args.local_server == "device") != bool(args.models) or args.face_python and not args.models):
+        parser.error("--local-server device needs --models FOLDER; --models and --face-python are only for it "
+                     "(or, with --profile v1 or --server, for the V1/V2 switch)")
     if args.sessions < 1:
         parser.error("--sessions must be at least 1")
     if args.sessions > 1 and not args.headless:
@@ -140,6 +163,7 @@ def main(argv=None):
     local = None
     qt_mic = None
     maker = None
+    versions = None
     try:
         if args.local_server:
             from .live import start_local_server
@@ -157,6 +181,9 @@ def main(argv=None):
                 parser.exit(2, f"cannot start the on-device detector: {exc}\n")
             runtime_name = "on-device queue" if args.local_server == "device" else "built-in session server"
             print(f"[encore] {runtime_name}: {local.model_name}, {local.config.name}", flush=True)
+        if switch:
+            from .bench.local import preload_tensorflow
+            preload_tensorflow()  # on this thread, before Qt Multimedia opens devices (see bench/local.py)
         if args.demo:
             from .session.fake_server import FakeServer
             server = FakeServer(scenario, port=0, interval_s=0.05).start()
@@ -166,13 +193,23 @@ def main(argv=None):
         # reconnected: the fake server would replay its script from the start.
         # A scenario also plays exactly one session; a live run may start a new
         # one after End (R11).
-        url = server.url if server else (local.url if local else args.server)
+        url = server.url if server else (local.url if local else args.server or DEFAULT_SERVER)
         mic_clock = args.no_player and scenario is None
         maker = SessionMaker(url, args.log, event_db=args.event_db, live=scenario is None, mic_clock=mic_clock,
                              device=local if args.local_server == "device" else None,
-                             webp_quality=args.webp_quality,
+                             version="v1" if switch else None, webp_quality=args.webp_quality,
                              camera_codec=args.camera_codec or ("webp" if args.profile == "v1" else "rgb"),
                              audio_codec=args.audio_codec or ("opus" if args.profile == "v1" else "pcm"))
+        if switch:
+            from .live import start_local_server
+            from .session.versions import DeviceLoader, Versions
+            loader = DeviceLoader(lambda: start_local_server("device", {}, models=args.models,
+                                                             face_python=args.face_python))
+            versions = Versions(maker, first_version, server_url=url, loader=loader,
+                                server_options={k: maker.options[k] for k in ("camera_codec", "audio_codec")})
+            print(f"[encore] V1/V2 switch: V1 at {url} (checked in the background); V2 from {args.models} "
+                  "(loading in the background); "
+                  f"starting with {first_version.upper()}", flush=True)
         session = maker(scenario["session_id"] if scenario else args.session_id)
         driver = ScenarioDriver(session, scenario) if scenario else None
         mic = None
@@ -212,6 +249,8 @@ def main(argv=None):
                               session_factory=maker if scenario is None else None)
         if scenario is None and not desktop_capture():
             workspace.camera_panel.set_unavailable_reason(camera_unavailable_reason())
+        if versions is not None:
+            workspace.add_version_switch(versions)
         if recorder_factory is not None:
             # The Screen switch: the screen of each saved clip's moments (clips/screen.py).
             from .clips.screen import ScreenRecorder, unavailable_reason
@@ -284,7 +323,8 @@ def main(argv=None):
             else:
                 workspace.live_microphone = source
                 where = (f"on-device ({local.model_name})" if args.local_server == "device" else
-                         f"built-in {local.model_name} server" if local else url)
+                         f"built-in {local.model_name} server" if local else
+                         f"the version chosen at the top (V1 at {url}, or V2 on this computer)" if versions else url)
                 workspace.sensing.setText(
                     f"Start enables microphone analysis at {where}. "
                     "Enable camera to record and share audience frames."
@@ -307,6 +347,8 @@ def main(argv=None):
             server.stop()
         if local:
             local.stop()
+        if versions is not None:
+            versions.stop()
 
 
 if __name__ == "__main__":
