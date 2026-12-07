@@ -165,7 +165,8 @@ def effective_label(clip: Clip, base_dir: Path) -> str:
 
 
 def load_index(index_path: Path, *, required: bool = False) -> list[Clip]:
-    """Read the local clip index (JSON). To be replaced by the SQLite index (Specification III-B)."""
+    """Read the local clip index, a JSON file. Session and event history is in SQLite instead
+    (session/journal.py); the clip index stays JSON, written whole under a lock (storage.py)."""
     if not required and not index_path.is_file():
         return []
     data = json.loads(index_path.read_text(encoding="utf-8"))

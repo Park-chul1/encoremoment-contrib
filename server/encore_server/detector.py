@@ -4,15 +4,23 @@ For each analysis frame the model gives a confidence per reaction class.
 This module decides when a reaction starts, fires again and ends, and builds
 the contract's ``event`` objects (contracts/README.md):
 
-- **OPEN** when a class's confidence reaches its trigger level. The trigger
-  time t0 is the frame's centre; the reaction interval starts at the frame's
-  start.
-- **UPDATE** on a re-fire: confidence at or above the trigger level at least
-  ``refire_ms`` after the previous trigger. The trigger is appended, which
-  extends the clip by 5 s (R10), so continuous laughter keeps re-firing.
-- **FINAL** once confidence has stayed below the release level (a fraction
-  of the trigger level, for hysteresis) for ``hangover_ms``. ``end_ms`` is
-  the end of the last frame at or above the release level.
+- **OPEN** when a class's confidence reaches its trigger level. With face
+  rules (``fusion.TabRules``, used whenever the session has a face model),
+  also when weaker sound and a matching face add up to ``equivalent_hops``
+  within ``window_ms`` (1.44 s in 5 s; one hop for scream and gasp). A face
+  never opens a reaction alone. The trigger time t0 is the frame's centre;
+  the reaction interval starts at the frame's start.
+- **UPDATE** on a re-fire: a new trigger at least ``refire_ms`` (2 s) after
+  the previous one. The trigger is appended, which moves the clip's end to
+  10 s after it (R10, ``clip_windows`` in the contract), so continuous
+  laughter keeps extending the clip.
+- **FINAL** once the reaction has stopped holding for a quiet time. Sound
+  alone: confidence below the release level (``release_ratio``, 60 % of the
+  trigger level, for hysteresis) for ``hangover_ms`` (1.5 s). With face
+  rules: the reaction holds while its sound is at least half its strong
+  level, or at least half its assisted level with the face at least half its
+  level (``TabRules.holds``); FINAL after ``quiet_ms`` (3 s) without that.
+  ``end_ms`` is the end of the last frame that held.
 
 Confidence is the model's confidence for the class, not intensity (R3).
 Intensity is how loud the reaction was against the room (``RoomBaseline``).
