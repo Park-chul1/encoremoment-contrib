@@ -31,6 +31,7 @@ _FACE_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="encore-face")
 FACE_GRACE_S = .08
 
 IDLE_S = 2.0  # no audio for this long while an event is open: the stream stopped
+STALE_MS = 2_000  # a chunk this much later than the least late one waited in a backlog: skipped, not analysed
 
 
 class ServerSession:
@@ -45,6 +46,7 @@ class ServerSession:
         rules: Mapping[str, TabRules] | None = None,
         clock: Callable[[], float] = time.monotonic,
         idle_s: float = IDLE_S,
+        stale_ms: int | None = STALE_MS,
         on_frame: Callable[[Frame], None] | None = None,
     ) -> None:
         """``face_model`` takes a 320x180 RGB frame and gives the frame's face scores by name, or None without a
@@ -54,6 +56,9 @@ class ServerSession:
         ``on_frame`` sees every analysed frame (scores, intensity) before the
         detector does: a debugging view for tools such as the test bench. It is
         not part of the contract and nothing is sent to the PC for it.
+
+        ``stale_ms``: how much later than the least late chunk a chunk may arrive and still be analysed as live
+        (``_stale``); None analyses every chunk however late.
         """
         self.session_id = session_id
         self.face_model = face_model
@@ -73,7 +78,10 @@ class ServerSession:
         self.log: list[dict[str, Any]] = []
         self.invalid = 0
         self.audio_chunks = 0
+        self.stale_chunks = 0  # skipped because the analysis had fallen behind
         self.idle_s = idle_s
+        self.stale_ms = stale_ms
+        self._least_late: float | None = None  # ms; see _stale
         self._clock = clock
         self._last_audio: float | None = None
         self._on_frame = on_frame
@@ -134,6 +142,10 @@ class ServerSession:
                 rgb = None  # independently admitted microphone audio is still usable
         if self._apply(header)[0] != "applied":
             return []  # old microphone generation (R8) or a retried chunk
+        if self._stale(header):
+            self.stale_chunks += 1
+            self._last_audio = self._clock()
+            return []  # a gap, as if the PC had dropped it: the next chunk restarts the windows
         out = []
         if self.rules and self.windows.next_chunk is not None and self.windows.discontinuous(header):
             self._reset_media()
@@ -256,6 +268,26 @@ class ServerSession:
         self.face_detected = scores is not None
         self.faces_seen += int(self.face_detected)
         self.faces.append((image_ms, scores))
+
+    def _stale(self, header: dict[str, Any]) -> bool:
+        """True for a chunk that waited too long to be analysed as live (R9).
+
+        A chunk's lateness is the server's clock minus the end of its capture. The PC's clock may differ from
+        the server's (V1), so lateness is compared with the least lateness seen in this session: the transit
+        time plus that offset. A chunk ``stale_ms`` later than that sat in a backlog, because the
+        analysis fell behind (a busy GPU queue in V1, a slow CPU behind a local WebSocket). Over a WebSocket
+        such a backlog waits in socket buffers, where the PC's own send limit never sees it. Skipping these
+        chunks lets the session catch up at once, instead of reporting reactions many seconds late and leaving
+        the PC's pings unread behind the backlog until it gives up on the connection. The desktop V2 queue
+        (client session/device.py) keeps only the two newest chunks waiting, so there it rarely applies.
+        """
+        if self.stale_ms is None:
+            return False
+        end_ms = header["capture_ms"] + header["samples"] * 1000 // header["sample_rate"]
+        lateness = self._clock() * 1000 - end_ms
+        if self._least_late is None or lateness < self._least_late:
+            self._least_late = lateness
+        return lateness - self._least_late > self.stale_ms
 
     def _reset_media(self):
         self.windows.reset()

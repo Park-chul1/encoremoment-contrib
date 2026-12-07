@@ -207,7 +207,11 @@ class EncoreServer:
                         if data is None:
                             out = session.on_idle()
                         elif isinstance(data, bytes):
+                            stale = session.stale_chunks
                             out = await asyncio.to_thread(session.on_audio, data)
+                            if session.stale_chunks > stale and session.stale_chunks % 20 == 1:
+                                self.say(f"{sid}: analysis fell behind; {session.stale_chunks} stale chunk(s) "
+                                         "skipped so far")
                         else:
                             out = session.on_text(data)
                         if self.archive:
