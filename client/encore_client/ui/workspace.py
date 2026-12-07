@@ -11,8 +11,8 @@ and the clip index stay.
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget, QTabWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QStackedWidget,
+                               QTabWidget, QVBoxLayout, QWidget)
 
 from ..clips.deletion import DeletionManager
 from ..clips.model import playable_path
@@ -21,6 +21,7 @@ from ..sensing.camera import CameraControl
 from ..sensing.state import CameraState
 from ..session.panel import SessionPanel
 from ..session.session import STARTED, Conn
+from ..session.versions import LABELS, V2
 from .camera_panel import CameraPanel
 from .capture_monitor import CaptureMonitor
 from .formatting import format_ms
@@ -54,6 +55,8 @@ class Workspace(QWidget):
         self.echo = None   # EchoControl (R12), under the microphone control
         self.screen = None        # ScreenRecorder (clips/screen.py), with desktop capture
         self.screen_panel = None
+        self.versions = None      # the V1/V2 switch (add_version_switch), with a server and V2 models
+        self.version_buttons = {}
         self._camera_device = camera_device
         self._recorder_factory = recorder_factory
         if recorder_factory is not None:
@@ -123,7 +126,7 @@ class Workspace(QWidget):
         col.setContentsMargins(20, 18, 20, 18)
         col.setSpacing(14)
         col.addStretch(1)   # with the stretch at the end: the screen sits in the middle of the window
-        header = QHBoxLayout()
+        header = self.header = QHBoxLayout()
         header.addWidget(label("Encore Moment", "brand"))
         header.addStretch(1)
         self.state_pill = label("○ Ready", "pill")
@@ -392,16 +395,78 @@ class Workspace(QWidget):
         layout.insertWidget(layout.indexOf(self.aec_label), self.echo)
         self.aec_label.hide()
 
+    def add_version_switch(self, versions):
+        """The V1/V2 switch in the header (session/versions.py). Start uses the version
+        chosen; while a session runs, the switch shows its version and is locked."""
+        self.versions = versions
+        self.session_panel.start_blocked = versions.blocked
+        box = QWidget()
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        # In the window before the buttons are made, so they are measured with the stylesheet.
+        self.header.insertWidget(self.header.indexOf(self.state_pill), box)
+        group = QButtonGroup(box)
+        for name, labels in LABELS.items():
+            button = QPushButton(box)
+            button.setObjectName("version")
+            button.setCheckable(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.ensurePolished()
+            widths = []
+            for text in labels.values():   # as wide as its longest label, so a new label does not shift the header
+                button.setText(text)
+                widths.append(button.sizeHint().width())
+            button.setMinimumWidth(max(widths))
+            button.setText(versions.label(name))
+            group.addButton(button)
+            button.clicked.connect(lambda _checked=False, name=name: self.choose_version(name))
+            row.addWidget(button)
+            self.version_buttons[name] = button
+        self.refresh()
+
+    def choose_version(self, name):
+        """The switch: the next Start uses ``name``. A session that runs keeps its own."""
+        if self.versions is None or self.session.state not in (Conn.IDLE, Conn.ENDED):
+            return
+        self.versions.select(name)
+        self.session_panel.refresh()
+        self.refresh()
+
+    def _refresh_versions(self):
+        if self.versions is None:
+            return
+        locked = self.session.state not in (Conn.IDLE, Conn.ENDED)
+        self.versions.probe.set_active(not locked)   # a running session reports its own connection
+        for name, button in self.version_buttons.items():
+            state, _detail = self.versions.state(name)
+            _set_text(button, self.versions.label(name))
+            # V2 without its models cannot run; V1 stays choosable, as its server may come back.
+            button.setEnabled(not locked and not (name == V2 and state == "unavailable"))
+            if button.isChecked() != (name == self.versions.selected):
+                button.setChecked(name == self.versions.selected)
+            tip = "End the session to switch versions." if locked else self.versions.describe(name)
+            if button.toolTip() != tip:
+                button.setToolTip(tip)
+
     def feed_audio(self, pcm, capture_ms):
         """Microphone PCM for the current session's camera recording (``on_pcm``)."""
         if self.recorder is not None:
             self.recorder.feed_audio(pcm, capture_ms)
 
     def start_session(self):
-        """Start; after End, first replace the ended session with a new one (R11)."""
-        if self.session.state is Conn.ENDED and self.session_factory is not None:
+        """Start; after End, first replace the ended session with a new one (R11). So
+        does a session not yet started when the V1/V2 switch has chosen the other version."""
+        versions = self.versions
+        if versions is not None and versions.blocked():
+            return  # the chosen version is not ready (V2's models are loading or failed)
+        state = self.session.state
+        renew = state is Conn.ENDED or (state is Conn.IDLE and versions is not None and versions.stale)
+        if renew and self.session_factory is not None:
             if self.session_panel.require_anchor and self.session.last_anchor is None:
                 return  # no video open: the new session could not start either
+            if versions is not None:
+                versions.use_selected()
             self.use_session(self.session_factory())
         self.session_panel.start()  # the devices follow on the next refresh, as for the first session
         self._devices_pending = self.session.state in ACTIVE
@@ -544,6 +609,12 @@ class Workspace(QWidget):
         pill = ("○ Ready" if state is Conn.IDLE else "Connecting…" if state is Conn.CONNECTING
                 else "● Live" if state in ACTIVE else "Ending…" if state is Conn.ENDING else "Ended")
         _set_text(self.state_pill, pill)
+        self._refresh_versions()
+        blocked = self.versions.blocked() if self.versions is not None else None
+        if self.new_session_btn.isEnabled() == bool(blocked):
+            self.new_session_btn.setEnabled(not blocked)
+        if self.new_session_btn.toolTip() != (blocked or ""):
+            self.new_session_btn.setToolTip(blocked or "")
         items = self.highlights.items
         if page is self.library_page:
             pass
@@ -591,7 +662,8 @@ class Workspace(QWidget):
                                         ("screen recording", self.screen_chip.isChecked())) if chosen]
         text = ("Starting turns on " + " and ".join(on) + (" together." if len(on) > 1 else ".")) if on \
             else "Start a session to detect reactions."
-        _set_text(self.start_caption, text)
+        note = (self.versions.blocked() or self.versions.warning()) if self.versions is not None else None
+        _set_text(self.start_caption, note or text)
 
     def _turn_on_chosen_devices(self):
         """After Start, once connected: the camera and screen the idle chips chose (the
