@@ -86,3 +86,27 @@ def default_event_db(platform: str | None = None) -> Path:
     else:
         state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
     return Path(state) / "encore-client" / "sessions.sqlite3"
+
+
+def user_config_directory(platform: str | None = None) -> Path:
+    """Directory for the user's Encore Moment app configuration."""
+    name = _name(platform)
+    if name == "win32":
+        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming")
+    elif name == "darwin":
+        root = Path.home() / "Library/Application Support"
+    else:
+        root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return root / "EncoreMoment"
+
+
+def credential_store(platform: str | None = None):
+    """Open the native OS credential store without falling back to a plaintext backend."""
+    name = _name(platform)
+    if name == "darwin":
+        from keyring.backends.macOS import Keyring
+    elif name == "win32":
+        from keyring.backends.Windows import WinVaultKeyring as Keyring
+    else:
+        from keyring.backends.SecretService import Keyring
+    return Keyring()

@@ -41,6 +41,9 @@ class ClipPanel(QWidget):
         self.download_button = QPushButton("Download clip…")
         self.download_reason = download_unavailable_reason()
         self.download_dialog = None
+        self.upload_button = QPushButton("Upload to YouTube…")
+        self.upload_dialog = None
+        self._youtube_credentials = None
         self.delete_button = QPushButton("Delete clip…")
         self.refresh_button = QPushButton("Refresh saved clips")
         # Shown under the buttons, unless the player window takes it for its big
@@ -48,19 +51,8 @@ class ClipPanel(QWidget):
         self.video = QVideoWidget()
         self.video.setMinimumSize(240, 135)
         self.now_playing = ""
-        self.audio = QAudioOutput(self)
-        # Qt 6.8's FFmpeg backend rebuilds its audio renderer on every seek. Its
-        # own thread destroys the old one, calling this object's disconnectNotify
-        # while it holds a Qt connection lock. The first such call makes PySide
-        # take the GIL to look for a Python override, while the main thread holds
-        # the GIL in setPosition, waiting for that lock to connect the new
-        # renderer: a deadlock (dragging a border froze the tests). One disconnect
-        # here, on the main thread, does that lookup once; PySide caches it.
-        warm_up = QTimer()
-        self.audio.mutedChanged.connect(warm_up.stop)
-        self.audio.mutedChanged.disconnect(warm_up.stop)
+        self.audio = None  # Listing or uploading a clip does not require a playback device.
         self.player = QMediaPlayer(self)
-        self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self._play_range = ()     # (start, end) ms of the file: the chosen part, if the index has it
         self._start_on_load = None
@@ -73,6 +65,7 @@ class ClipPanel(QWidget):
         self.play_button.clicked.connect(self.play)
         self.stop_button.clicked.connect(self.player.stop)
         self.download_button.clicked.connect(self.download_selected)
+        self.upload_button.clicked.connect(self.upload_selected)
         self.delete_button.clicked.connect(lambda: self.delete_selected())
         self.refresh_button.clicked.connect(self.reload)
         self.delete_button.setVisible(deletions is not None)
@@ -89,7 +82,7 @@ class ClipPanel(QWidget):
         playback.addWidget(self.play_button, 2)
         playback.addWidget(self.stop_button, 1)
         manage = QHBoxLayout()
-        for button in (self.download_button, self.delete_button, self.refresh_button):
+        for button in (self.download_button, self.upload_button, self.delete_button, self.refresh_button):
             manage.addWidget(button, 1)
         layout.addLayout(playback)
         layout.addLayout(manage)
@@ -157,12 +150,14 @@ class ClipPanel(QWidget):
         clip = self.selected()
         path = playable_path(clip, self.index_path.parent) if clip else None
         self.play_button.setEnabled(path is not None)
+        self.upload_button.setEnabled(path is not None and self.upload_dialog is None)
         self.download_button.setEnabled(path is not None and self.download_reason is None)
         self.download_button.setToolTip(
             f"Cannot download clips: {self.download_reason}." if self.download_reason
             else "Save the part between the borders as an MP4 video.")
         self.delete_button.setEnabled(
             clip is not None and self.deletions is not None
+            and not (self.upload_dialog and self.upload_dialog.clip.clip_id == clip.clip_id)
             and clip.status not in (ClipStatus.DELETION_PENDING, ClipStatus.DELETED))
         text = (f"{clip.title}\n{self._status(clip)}" if clip
                 else "Select a saved clip" if self.clips else "No saved clips in this index.")
@@ -178,6 +173,19 @@ class ClipPanel(QWidget):
         if not (path.is_file() and path.stat().st_size > 0):
             self.detail.setText(f"Clip file is missing: {path.name}")
             return
+        if self.audio is None:
+            self.audio = QAudioOutput(self)
+            # Qt 6.8's FFmpeg backend rebuilds its audio renderer on every seek. Its
+            # own thread destroys the old one, calling this object's disconnectNotify
+            # while it holds a Qt connection lock. The first such call makes PySide
+            # take the GIL to look for a Python override, while the main thread holds
+            # the GIL in setPosition, waiting for that lock to connect the new
+            # renderer: a deadlock (dragging a border froze the tests). One disconnect
+            # here, on the main thread, does that lookup once; PySide caches it.
+            warm_up = QTimer()
+            self.audio.mutedChanged.connect(warm_up.stop)
+            self.audio.mutedChanged.disconnect(warm_up.stop)
+            self.player.setAudioOutput(self.audio)
         self.detail.setText(f"Playing {path.name}")
         target = path.resolve()
         selected = next((c for c in self.clips if playable_path(c, self.index_path.parent) == target), None)
@@ -285,6 +293,30 @@ class ClipPanel(QWidget):
     def download_selected(self):
         clip = self.selected()
         return self.download(clip) if clip is not None else None
+
+    def upload_selected(self):
+        from .youtube_dialog import YouTubeDialog
+
+        clip = self.selected()
+        path = playable_path(clip, self.index_path.parent) if clip else None
+        if path is None or self.upload_dialog is not None:
+            return
+        dialog = YouTubeDialog(clip, path, self._youtube_credentials, self)
+        if self.playing_id == clip.clip_id and self._play_range:
+            dialog.trim_ms = self.play_range()
+        self.upload_dialog = dialog
+        dialog.connected.connect(self._remember_youtube_connection)
+        dialog.finished.connect(self._upload_closed)
+        self.select(self.list.currentRow())
+        dialog.show()
+
+    def _remember_youtube_connection(self, credentials):
+        self._youtube_credentials = credentials
+
+    def _upload_closed(self):
+        self.upload_dialog.deleteLater()
+        self.upload_dialog = None
+        self.select(self.list.currentRow())
 
     def download_playing(self):
         return self.download(self.playing_clip) if self.playing_clip is not None else None
