@@ -1,6 +1,6 @@
 # PC client integration
 
-See the [root README](../README.md) for the common entry point and team workflow, and the [architecture document](../docs/architecture.md) for the current component boundaries.
+See the [root README](../README.md) for the common entry point and team workflow, and [desktop runtime and model training](../docs/desktop-runtime.md) for the current data flow. The [earlier architecture notes](../docs/architecture.md) record the first desktop milestone.
 
 - Normal launch: `python -m encore_client` (run from this folder)
 - Built-in demo server and integrated UI: `python -m encore_client --demo`

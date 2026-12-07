@@ -42,16 +42,16 @@ sequenceDiagram
 
 이 그림은 V1의 전체 동작을 설명한다. 현재 V1 서버는 AWS에서 동작한다(4.1절). 지금까지의 측정값(WebSocket 왕복, 추론 시간)은 이전 GPU 호스트인 RunPod에서 잰 것이며 4.2절에 그대로 남겼다. AWS 기준 측정은 이후 갱신한다. **V2에서는 데스크톱 앱이 직접 반응을 판정한다.** 앱 안의 큐를 통해 PCM과 RGB 프레임을 CPU 추론 워커에 전달하고, 돌아온 이벤트의 촬영 시각으로 GStreamer 버퍼에서 클립을 만든다.
 
-[팀 공유용 아키텍처 PDF · 8쪽](Encore_Moment_Team_Architecture.pdf)
+[팀 공유용 아키텍처 PDF · 8쪽 · 2026-12-01 기준](Encore_Moment_Team_Architecture.pdf)
 
 **아키텍처 그림**
-[V1 서버형 PNG](../images/architecture-v1-runtime.png) · [V2 온디바이스 PNG](../images/architecture-v2-runtime.png) · [기존 배포 구성 PNG](deployment.png) · [이전 draw.io 편집본](encore-moment.drawio)
+[V1 서버형 PNG](../images/architecture-v1-runtime.png) · [V2 온디바이스 PNG](../images/architecture-v2-runtime.png) · [12월 1일 배포 구성 PNG](deployment.png) · [12월 1일 draw.io 편집본](encore-moment.drawio)
 
 **실험 기준일** 2026-12-01 · 팀 main에 [구현 PR #88](https://github.com/SWE-encore/encoremoment/pull/88)이 병합됐다. V1 RunPod 시험과 V2 로컬 실모델 시험 결과를 원본 설계도와 함께 수록했다.
 
 | 그림에 붙일 상태 | 의미와 적용 범위 |
 |---|---|
-| 팀 main | V1·V2 추론기, 팀의 Kaggle 학습 코드, V1 WebP·Opus 협상, PC의 WebM 생성, 서버의 선택형 PostgreSQL 이력, 기본 Compose·Kubernetes 구성 |
+| 팀 main | V1·V2 추론기, 팀의 Kaggle 학습 코드, V1 WebP·Opus 협상, PC의 WebM 생성, 서버 PostgreSQL 이력(AWS에서는 항상 Amazon RDS에 기록), 기본 Compose·Kubernetes 구성 |
 | 팀 main · PR #88 병합 | 클라이언트 SQLite 세션 로그, WebP Q80·Q75 선택, 파인튜닝 V1용 Docker 이미지 타깃과 Compose·Kubernetes 설정 |
 | RunPod 실증 | 팀 가중치를 올린 RunPod의 V1 서비스가 시작됐다. 사운드 워커는 GPU, 얼굴 워커는 CPU에서 동작했다. 상세 검증 결과는 4.2절을 따른다. |
 | 컨테이너 배포 구성 | Compose·Kubernetes 설정은 렌더링 검증을 마쳤다. |
@@ -160,7 +160,7 @@ Pavel의 Kaggle 노트북 3에서 `export/yamnet-head.tar.gz`, 노트북 6에서
 
 | 출발 → 도착 | 메시지 또는 데이터 | 그림에서 전달할 의미 |
 |---|---|---|
-| PC → 추론기 | `audio_chunk` 및 선택적 카메라 이미지 | WebSocket 바이너리로 미디어를 전달한다. 분석 창은 0.975초이고 다음 창의 시작 간격은 0.48초다. |
+| PC → 추론기 | `audio_chunk` 및 선택적 카메라 이미지 | V1은 WebSocket 바이너리로, V2는 앱 안의 2청크 큐로 미디어를 전달한다. 분석 창은 0.975초이고 다음 창의 시작 간격은 0.48초다. |
 | PC → 추론기 | `control_update`, `playback_anchor` | 센서·에코 제거 상태, 재생 위치·속도와 촬영 시각의 대응을 전달한다. |
 | 추론기 → PC | `event_update` | 녹화 수명주기는 `OPEN → UPDATE(0회 이상) → FINAL`. 이벤트 ID, 리비전, 반응, 강도, 촬영·재감지 시각을 전달한다. 세션 커서는 재접속 후 이벤트를 이어 받는 데 쓰인다. |
 | 추론기 → PC | `control_ack`, `demo_scores` | 각각 제어 적용 확인과 UI용 실시간 점수다. |
@@ -168,7 +168,7 @@ Pavel의 Kaggle 노트북 3에서 `export/yamnet-head.tar.gz`, 노트북 6에서
 
 모델은 반응마다 다른 기준을 쓴다. 강한 소리만으로 이벤트를 열 수 있고, 약한 소리는 최근 5초 안의 해당 표정이 뒷받침하면 이벤트를 열 수 있다. 웃음·환호·박수에는 웃는 표정, 비명·헉 소리에는 놀란 표정을 사용한다.
 
-**시간 예시.** 촬영 1분 40초에 웃음이 처음 감지되면 기본 클립 구간은 **1분 25초부터 1분 50초까지**다. 1분 44초에 같은 이벤트가 다시 트리거되면 종료 시각은 **1분 55초**로 연장된다. `FINAL`은 감지 종료를 뜻한다. PC는 클립의 사후 구간까지 촬영한 뒤 WebM을 완성한다. 한 구간의 최대 길이는 60초다.
+**시간 예시.** 촬영 1분 40초에 웃음이 처음 감지되면 기본 클립 구간은 **1분 25초부터 1분 50초까지**다. 1분 44초에 같은 이벤트가 다시 트리거되면 종료 시각은 **1분 54초**로 연장된다. `FINAL`은 감지 종료를 뜻한다. PC는 클립의 사후 구간까지 촬영한 뒤 WebM을 완성한다. 한 클립은 최대 1분 30초다. 반응이 더 길면 이어지는 클립이 앞 클립이 끝난 지점부터 시작하고, 이어지는 클립은 최소 15초다.
 
 ## 3. 학습 데이터에서 배포 모델까지
 
@@ -347,7 +347,7 @@ flowchart TB
 | 롤링 버퍼·기본 클립 | GStreamer `vp8enc`, `splitmuxsink`, `webmmux`, `opusenc` · VP8 영상, Opus 오디오, WebM 컨테이너 | `client/encore_client/clips/recorder.py`, `capture.py`, `export.py`. 카메라가 허용된 구간의 영상과 활성 마이크 음성을 결합 |
 | 저장 목록·화면·사용자 내보내기 | JSON 클립 목록, 선택적 화면 녹화용 GStreamer `ximagesrc`(Linux X11), FFmpeg·ffprobe, MP4/H.264/AAC | `client/encore_client/clips/`의 `model.py`, `storage.py`, `highlights.py`, `deletion.py`, `screen.py`, `screen_map.py`, `download.py`. 기본 자동 저장은 GStreamer WebM이고, 사용자가 MP4로 내려받을 때 FFmpeg를 사용 |
 | PC 세션 로그 | SQLite, Python `sqlite3`, 선택적 JSON Lines 상세 로그 | `client/encore_client/session/journal.py`. `sessions.sqlite3`의 `session_log`는 세션·제어와 수락된 리비전을 기록한다. 이벤트 중복 방지 키는 `session_id + event_id + revision`. WebM 파일과 JSON 클립 목록은 별도 저장 |
-| 서버 이벤트 이력 | 서버 로컬 SQLite outbox, Psycopg 3, PostgreSQL JSONB, 선택적 Amazon RDS for PostgreSQL | `server/encore_server/history.py`, `server/sql/001_reaction_events.sql`. `reaction_events`는 `session_id + event_id`당 FINAL 한 건을 보관하고 원본 영상·음성은 보관하지 않음 |
+| 서버 이벤트 이력 | 서버 로컬 SQLite outbox, Psycopg 3, PostgreSQL JSONB, AWS 배포에서는 Amazon RDS for PostgreSQL | `server/encore_server/history.py`, `server/sql/001_reaction_events.sql`. `reaction_events`는 `session_id + event_id`당 FINAL 한 건을 보관하고 원본 영상·음성은 보관하지 않음 |
 | 학습·패키징·검증 | Kaggle Notebooks, Jupyter Notebook, SHA-256, pytest, GitHub Actions | `server/tools/kaggle/`, `server/tools/model_folder.py`, `client/tools/compare_webp_upload.py`, `deploy/smoke.py`, `.github/workflows/client.yml`, `.github/workflows/deployment-smoke.yml` |
 
 ## 6. 그림에 숫자를 넣을 때
@@ -367,4 +367,4 @@ flowchart TB
 
 **원본과 근거**
 [팀 main 기준 커밋](https://github.com/SWE-encore/encoremoment/commit/f9e24caf13faefef8f55b807952f96f405ad3b3b) · [모델 프로필과 평가](https://github.com/SWE-encore/encoremoment/blob/f9e24caf13faefef8f55b807952f96f405ad3b3b/docs/app-versions.md) · [V1 코덱 협상 PR](https://github.com/SWE-encore/encoremoment/pull/86)
-[기존 구조도 설명](../architecture.md) · [기존 draw.io 3페이지 · 수정용 원본](encore-moment.drawio) · [벤치마크 원본과 측정 조건](../em-11-model-comparison.md)
+[기존 구조도 설명](../architecture.md) · [12월 1일 draw.io 3페이지 · 수정용 원본](encore-moment.drawio) · [벤치마크 원본과 측정 조건](../em-11-model-comparison.md)

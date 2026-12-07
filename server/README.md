@@ -48,7 +48,9 @@ cd client
 
 The server prints each acknowledgement and event as it commits it.
 
-## Optional PostgreSQL event history (EM-29)
+## PostgreSQL event history (EM-29)
+
+The AWS deployment always runs with history on and writes to Amazon RDS ([deploy/aws-v1](../deploy/aws-v1/README.md)). Elsewhere the server keeps events in memory unless you start it with `--record-history`.
 
 For a separate test run, apply the migration to a dedicated PostgreSQL database (local or RDS) and run the server on a separate port. Set `DATABASE_URL` in the server environment. On RDS, use the private endpoint and supply `sslmode=verify-full` and `sslrootcert` with the AWS CA bundle path in the connection settings. Keep credentials on the server. The runtime role needs SELECT and INSERT on `reaction_events`. Use a schema owner for the migration.
 

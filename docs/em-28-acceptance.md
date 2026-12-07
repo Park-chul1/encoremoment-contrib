@@ -1,6 +1,8 @@
 # R1–R11 acceptance record (EM-28)
 
-This record shows what `main` does today against requirements R1–R11 (`documents/submission-b/sections/requirements.tex`) and the check cases in the specification (`specifications.tex`). Before submission, rerun it on the release commit and replace the results.
+> **Since this run (2026-11-27):** V1 moved to AWS: one EC2 GPU instance with K3s, Redis Streams and Amazon RDS ([PR #93](https://github.com/SWE-encore/encoremoment/pull/93), [deploy/aws-v1](../deploy/aws-v1/README.md)). Each rollout's smoke test runs on that GPU cluster and reads a FINAL back from RDS, the check the R13 limit below names. This record itself has not been rerun; newer checks are in the [README](../README.md#runtime-verification).
+
+This record shows what `main` did on 2026-11-27 against requirements R1–R11 (`documents/submission-b/sections/requirements.tex`) and the check cases in the specification (`specifications.tex`). Before submission, rerun it on the release commit and replace the results.
 
 - **Commit:** `f694299` (main, "Merge pull request #58 from SWE-encore/feat/em-11-scream-v3")
 - **Date run:** 2026-11-27
