@@ -86,7 +86,7 @@ These are implemented in `reference/encore_contract.py` and exercised by the sam
 6. **Microphone off (R8).** A **new** event whose microphone generation is not the current enabled one is refused, so late results are never shown as new detections. An event that was already open may still be updated and closed.
 7. **Camera off (R5, R10).** An event with `camera: null` is kept, but it has no clip. Footage from before the camera was enabled is never assumed: the missing part of the window is reported. If the camera stops before a clip's window ends, that clip is cancelled. Disabling the camera clears unsaved video.
 8. **Audio (R8, R9).** Audio is sent only while the microphone is on, in its current generation; anything else is refused as stale. A repeated `chunk` in the same generation is ignored. Audio captured while the connection is down is dropped, not sent late, so the server never analyses stale audio as live; the skipped `chunk` numbers show the gap.
-9. **Clip windows (R10).** From `triggers_ms`: the first trigger gives `[t0 − 15 s, t0 + 10 s]`. A re-fire at or before the current end extends the end by 5 s, up to 60 s in total. A re-fire after the end starts a new clip. A re-fire while the clip is already 60 s long starts a new clip linked to the previous one.
+9. **Clip windows (R10).** From `triggers_ms`: each trigger `t` asks for `[t − 15 s, t + 10 s]`. A trigger whose interval touches the current clip moves its end to `t + 10 s` if that is later, so a burst of re-fires ends the clip 10 s after the last one. A clip is at most 1:30 (90 s). When it would pass that it is cut, and a continuation linked to it starts exactly where it ends: no footage is in two clips. The cut moves earlier if needed so the continuation is at least 0:15 (15 s) long; a clip from 0:00 re-triggered until 1:25 becomes 0:00–1:20 and 1:20–1:35. A trigger whose interval starts after the current clip ends starts a new, unlinked clip. Only the last clip of an event ever changes, so earlier parts can be exported while the event is still open.
 
 `expected_status` in the samples is the status the clip should reach once EM-2 cuts and verifies the file: `pending` (event not `FINAL`), `ready`, `partial` or `unavailable`. The UI must not show a play link until the real file is finalized and checked.
 
@@ -95,8 +95,8 @@ These are implemented in `reference/encore_contract.py` and exercised by the sam
 | File | Case | EM-1 checklist |
 |---|---|---|
 | `01_single_event.json` | Laughter, OPEN → UPDATE → FINAL, one 25 s clip | single event |
-| `02_repeated_firing.json` | Scream re-fires extend the clip by 5 s each; a later re-fire starts a new clip | repeated firing |
-| `03_refire_cap.json` | Continuous laughter hits the 60 s cap, then a linked clip | repeated firing |
+| `02_repeated_firing.json` | Scream re-fires merge into one clip that ends 10 s after the last re-fire | repeated firing |
+| `03_refire_cap.json` | Continuous laughter passes the 1:30 cap: a 1:18 clip and a linked 0:15 continuation, back to back | repeated firing |
 | `04_duplicate_delivery.json` | Same cursor twice, out-of-order cursors, replayed revisions after reconnect, retried control, wrong session | duplicate delivery |
 | `05_camera_off.json` | Event with camera off; event 3 s after enabling (partial clip); camera stopped mid-clip | camera off |
 | `06_microphone_off.json` | Microphone disabled while an event is open; a late new detection is refused | extra (R8) |
@@ -108,7 +108,7 @@ Audio bytes are not stored in the samples; an `audio_chunk` step lists only its 
 
 These choices are not spelled out in the specification. They are in the contract so work can start, and each one can change after review.
 
-1. **Linked clip shape (R10, Chul).** When a re-fire arrives and the clip is already 60 s long, the new linked clip is a normal `[t − 15 s, t + 10 s]` window, so it overlaps the previous clip. The alternative is to start exactly where the previous clip ended.
+1. **Linked clip shape (R10, Chul). Decided:** a linked continuation starts exactly where the previous clip ended. The earlier `[t − 15 s, t + 10 s]` continuation overlapped the previous clip by up to 44 s, so a long laugh saved most of its footage several times.
 2. **Camera stop cancels the whole clip (R5, Chul and Soyeon).** The spec says disabling the camera cancels clip jobs and clears unsaved video, so a clip whose window had not ended is `unavailable` and not trimmed to `partial`.
 3. **Open events may close after microphone off (R8, Yujeong).** Only new events from the old microphone generation are refused.
 4. **Normalized 0–1 scores (R3, Yujeong).** Confidence and all intensities are normalized to 0–1 by the server, so the UI can rank and display them without knowing the model.

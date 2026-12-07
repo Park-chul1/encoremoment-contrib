@@ -117,12 +117,12 @@ def test_borders_move_into_the_margins_within_limits_and_are_saved(app, index):
 
 
 class FakePlayer:
-    """A paused player of a 90 s file: longer than any sample clip."""
+    """A paused player of a 120 s file: longer than any clip file (1:30 plus 5 s margins)."""
     def __init__(self):
         self.position = 0
 
     def duration(self):
-        return 90_000
+        return 120_000
 
     def playbackState(self):  # noqa: N802 (Qt API)
         return PAUSED
@@ -134,16 +134,16 @@ class FakePlayer:
         pass
 
 
-def test_no_clip_is_longer_than_60_s(app, index):
+def test_no_clip_is_longer_than_1_30(app, index):
     clips = ClipPanel(index)
     real, clips.player = clips.player, FakePlayer()
     try:
         clips._play_range = (10_000, 40_000)
-        assert clips.move_border("end", 85_000) == (10_000, 10_000 + MAX_CLIP_MS)
+        assert clips.move_border("end", 115_000) == (10_000, 10_000 + MAX_CLIP_MS)
         assert clips.player.position == 10_000 + MAX_CLIP_MS
         assert clips.move_border("start", 0) == (10_000, 10_000 + MAX_CLIP_MS)
-        clips._play_range = (70_000, 80_000)
-        assert clips.move_border("start", 0) == (80_000 - MAX_CLIP_MS, 80_000)
+        clips._play_range = (100_000, 110_000)
+        assert clips.move_border("start", 0) == (110_000 - MAX_CLIP_MS, 110_000)
     finally:
         clips.player = real
 

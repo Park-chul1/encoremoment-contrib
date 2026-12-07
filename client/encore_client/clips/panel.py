@@ -20,7 +20,7 @@ from .model import ClipStatus, effective_label, gap_detail, load_index, playable
 from .storage import atomic_index, index_lock
 
 MIN_CLIP_MS = 1_000    # the borders stay at least this far apart
-MAX_CLIP_MS = 60_000   # no clip over 60 s (R10, as the clip plan)
+MAX_CLIP_MS = 90_000   # no clip over 1:30 (R10, as the clip plan)
 LAST_FRAME_MS = 50     # where a clip that played to the end of its file rests
 END_SLACK_MS = 100     # Play this close to the end border starts again from the start border
 PLAYING = QMediaPlayer.PlaybackState.PlayingState

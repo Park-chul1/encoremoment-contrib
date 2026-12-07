@@ -18,6 +18,9 @@ sys.path.insert(0, str(ROOT / "reference"))
 
 from encore_contract import (  # noqa: E402
     MAX_MS,
+    MIN_PART_MS,
+    POST_MS,
+    PRE_MS,
     SessionView,
     clip_windows,
     decode_audio_frame,
@@ -95,23 +98,54 @@ class ClipRuleTest(unittest.TestCase):
         (w,) = clip_windows([100_000])
         self.assertEqual((w.start_ms, w.end_ms, w.length_ms), (85_000, 110_000, 25_000))
 
-    def test_each_refire_extends_by_5_seconds(self):
+    def test_clip_ends_10_seconds_after_the_last_refire(self):
         (w,) = clip_windows([100_000, 101_000, 102_000])
-        self.assertEqual(w.end_ms, 120_000)
+        self.assertEqual((w.start_ms, w.end_ms), (85_000, 112_000))
 
-    def test_refire_on_the_end_boundary_still_extends(self):
-        (w,) = clip_windows([100_000, 110_000])
-        self.assertEqual(w.end_ms, 115_000)
+    def test_touching_context_merges_into_one_clip(self):
+        (w,) = clip_windows([100_000, 125_000])
+        self.assertEqual((w.start_ms, w.end_ms), (85_000, 135_000))
 
-    def test_refire_after_end_starts_new_clip(self):
-        a, b = clip_windows([100_000, 110_001])
-        self.assertEqual((b.start_ms, b.end_ms, b.linked_to), (95_001, 120_001, None))
+    def test_refire_with_separate_context_starts_new_clip(self):
+        a, b = clip_windows([100_000, 125_001])
+        self.assertEqual((a.start_ms, a.end_ms), (85_000, 110_000))
+        self.assertEqual((b.start_ms, b.end_ms, b.linked_to), (110_001, 135_001, None))
 
-    def test_never_exceeds_max_length(self):
-        windows = clip_windows(list(range(100_000, 400_000, 1_000)))
-        self.assertTrue(all(w.length_ms <= MAX_MS for w in windows))
-        self.assertEqual(windows[0].length_ms, MAX_MS)
-        self.assertEqual(windows[1].linked_to, 0)
+    def test_just_past_the_cap_leaves_a_15_second_continuation(self):
+        windows = clip_windows(list(range(300_000, 368_001, 4_000)))
+        self.assertEqual([(w.start_ms, w.end_ms, w.linked_to) for w in windows],
+                         [(285_000, 363_000, None), (363_000, 378_000, 0)])
+
+    def test_up_to_1_30_stays_one_clip(self):
+        (w,) = clip_windows(list(range(15_000, 80_001, 5_000)))
+        self.assertEqual((w.start_ms, w.end_ms), (0, MAX_MS))
+
+    def test_readme_and_deck_examples(self):
+        # First trigger at 1:40, re-trigger at 1:44.
+        (w,) = clip_windows([100_000, 104_000])
+        self.assertEqual((w.start_ms, w.end_ms), (85_000, 114_000))
+        # A clip from 0:00 re-triggered until 1:25: 0:00-1:20 and 1:20-1:35.
+        windows = clip_windows(list(range(15_000, 85_001, 10_000)))
+        self.assertEqual([(w.start_ms, w.end_ms, w.linked_to) for w in windows],
+                         [(0, 80_000, None), (80_000, 95_000, 0)])
+
+    def test_long_reaction_is_cut_into_contiguous_parts(self):
+        triggers = list(range(100_000, 400_000, 2_000))
+        windows = clip_windows(triggers)
+        self.assertEqual(windows[0].start_ms, triggers[0] - PRE_MS)
+        self.assertEqual(windows[-1].end_ms, triggers[-1] + POST_MS)
+        for i, w in enumerate(windows):
+            self.assertLessEqual(w.length_ms, MAX_MS)
+            self.assertGreaterEqual(w.length_ms, MIN_PART_MS)
+            if i:
+                self.assertEqual((w.start_ms, w.linked_to), (windows[i - 1].end_ms, i - 1))
+
+    def test_only_the_last_clip_changes_as_triggers_arrive(self):
+        triggers = [100_000 + i * 2_000 for i in range(60)] + [260_000, 262_000, 300_000]
+        final = clip_windows(triggers)
+        for n in range(1, len(triggers) + 1):
+            prefix = clip_windows(triggers[:n])
+            self.assertEqual(prefix[:-1], final[: len(prefix) - 1])
 
 
 class SampleReplayTest(unittest.TestCase):
