@@ -6,42 +6,55 @@ A laugh on the couch is usually over by the time someone reaches for a phone. En
 
 Two questions shaped the design. How can we tell a laugh in the room from one on the soundtrack? And how little audio and video can we send to a server and still catch the reaction? We built two versions on PC to explore those questions. One sends small samples to a server. The other runs entirely on the viewer’s PC. We’d like to bring the same experience to LG smart TVs and CLOiD.
 
+<p align="center"><a href="#how-it-works">How it works</a> · <a href="#models">Models</a> · <a href="#results">Results</a> · <a href="#tradeoffs">V1 vs V2</a> · <a href="#quick-start">Quick start</a></p>
+
 <a id="what-it-does"></a>
 
 ## 💁🏻‍♂️ What It Does
 
-Encore Moment uses the room microphone and audience camera to capture how people react while watching together. When someone **laughs, screams, gasps, cheers, or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
-
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#tradeoffs">V1 vs V2</a></p>
-
-### Why we built it
+While a film plays in our desktop player, Encore Moment listens to and watches the room. When someone **laughs, screams, gasps, cheers or applauds**, it saves the room from **15 seconds before** the reaction to **10 seconds after** it, for review in **Tonight's Highlights**.
 
 <p align="center">
   <a href="https://giphy.com/gifs/OnceInHollywood-leonardo-dicaprio-leo-kd9BlRovbPOykLBMqX"><img src="https://media.giphy.com/media/kd9BlRovbPOykLBMqX/giphy.gif" width="160" alt="Leonardo DiCaprio leans forward in his chair and points at the TV."></a><br>
   <em>By the time you hit record, the moment’s already over.</em>
 </p>
 
-When a film plays through our desktop player, its soundtrack gives the echo canceller a reference for cleaning up the microphone signal. We can then run larger models on the server using small analysis samples, or use lighter models on the PC and keep all sensing data local. In both versions the PC records the clip at its own quality. [Device tests](#on-device) · [Traffic measurements](#traffic)
+**Two versions, one app.** Both share the detector rules, the event format and the recording code. They differ only in where the models run:
+
+- **V1 · server-assisted:** every 0.5 s the PC sends a small frame and compressed audio to larger models on an AWS GPU.
+- **V2 · on-device:** smaller models run on the PC’s CPU, and nothing leaves the computer.
+
+In both, the models only decide *when*; the PC cuts the clip from its own full-quality recording. Because the film plays through our player, its soundtrack gives the echo canceller a reference for removing the film’s sound from the microphone signal ([echo cancellation study](docs/em-10-aec-evaluation.md)).
 
 ---
 
+<a id="how-it-works"></a>
 <a id="architecture"></a>
 
-## ⚙️ Architecture
+## ⚙️ How It Works
 
 ### V1 · Server-assisted
 
 ![V1 architecture. The PC sends Opus audio and WebP frames through a private WebSocket tunnel to the AWS session server. It receives reaction events and saves clips from its local recording.](docs/images/architecture-v1-runtime.png)
 
-The client samples a 320×180 frame and 16 kHz mono audio for analysis. The API pod sends scoring jobs through Redis Streams to one inference worker. YuNet locates faces on the CPU. The AWS worker requests CUDA for AST audio inference and ConvNeXt face classification. The session server combines scores and returns event updates to the PC.
+Every 0.5 s the client takes a 320×180 frame and 16 kHz mono audio, compresses them to WebP and Opus, and sends them over a WebSocket. The session server hands each scoring job through Redis Streams to one inference worker: AST scores the sound on the GPU, YuNet finds faces on the CPU and ConvNeXt scores them on the GPU. The server combines the scores and sends reaction events back to the PC.
 
 ### V2 · On-device
 
 ![V2 on-device architecture. The desktop feeds raw samples to the CPU detector through a two-chunk queue. Reaction events select footage from the local recording.](docs/images/architecture-v2-runtime.png)
 
-Each microphone chunk goes directly into a queue in the desktop app, paired with a 320×180 RGB frame when one is available. The queue holds up to two pending chunks. If it fills, the newest chunk replaces the oldest waiting one. A background worker runs YAMNet on the PCM audio, uses a MediaPipe helper process for faces, and returns reaction events to the app. V1 and V2 share the event format and decision logic, with thresholds tuned for each model set.
+Each microphone chunk, paired with a 320×180 frame when the camera is on, goes into a queue inside the app. A background thread runs YAMNet on the audio and a MediaPipe helper process on the face, and returns events to the app. The queue holds two waiting chunks; if the CPU falls behind, a new chunk replaces the oldest one, which the detector treats as a gap.
 
-**How an event becomes a clip.** **OPEN** protects footage from 15 s before the trigger. **UPDATE** (a repeat detection of the same event) moves the end to 10 s after that detection, and clips that overlap are merged into one. **FINAL** marks the end of detection, and the PC writes the WebM once the post-event footage exists. Example: first trigger at 1:40 → 1:25–1:50; a re-trigger at 1:44 → 1:25–1:54. A clip is at most 1:30 and at least 0:15. A longer reaction continues in a linked part that starts exactly where the previous one ends, so no footage is saved twice; the cut moves earlier if needed so that part is at least 15 s long (a clip from 0:00 re-triggered at 1:25 becomes 0:00–1:20 and 1:20–1:35). Each saved file also keeps 5 s of hidden footage at both ends, so its borders can be widened by up to 5 s when the clip is reviewed.
+### From scores to a reaction
+
+A reaction opens on **strong sound** alone, or on **weaker sound that a matching face backs up within 5 s**: a laughing face for laughter, cheering and applause, a startled face for scream and gasp. A face never opens a reaction on its own and never decides which one it is. Each version has its own levels, tuned for its models ([rules and levels](docs/app-versions.md#reactions-and-rules)).
+
+### From reaction to clip
+
+**OPEN** keeps the footage from 15 s before the trigger. **UPDATE** (the same reaction detected again) moves the end to 10 s after that detection, and overlapping clips merge. **FINAL** ends the event, and the PC writes the WebM once the footage after it has been recorded. Example: a laugh at 1:40 saves 1:25–1:50; another at 1:44 extends it to 1:25–1:54.
+
+- A clip is at most **1:30**. A longer reaction continues in a linked part that starts where the previous one ends and is at least 0:15 long ([clip rules](contracts/README.md)).
+- Each file keeps 5 s of hidden footage at both ends, so its borders can be widened during review.
 
 | Where | Store | Contents |
 |---|---|---|
@@ -49,24 +62,37 @@ Each microphone chunk goes directly into a queue in the desktop app, paired with
 | Viewer's PC | `sessions.sqlite3` (`session_log`) | Session, controls, every event revision (OPEN, UPDATE, FINAL) |
 | V1 server | SQLite outbox → Amazon RDS PostgreSQL `reaction_events` | One row per finalized event. **No audience media** |
 
-**Where V1 runs.** One CloudFormation stack in Seoul (`ap-northeast-2`) holds a `g4dn.xlarge` GPU instance running K3s, a private RDS PostgreSQL instance, Secrets Manager passwords and a private S3 bucket for releases. The instance accepts no inbound traffic: deployment and the laptop's connection both go through AWS Systems Manager (SSM). Inside K3s the session server keeps session order, fusion and FINAL commits, and hands each scoring job to a GPU worker through Redis Streams. [AWS deployment guide](deploy/aws-v1/README.md)
-
-[Architecture guide (Korean)](docs/diagrams/architecture-guide.ko.md) · [Deployment](docs/diagrams/deployment.png) · [Earlier draw.io diagrams](docs/diagrams/encore-moment.drawio) · [Message contract](contracts/README.md)
+[Runtime data flow](docs/desktop-runtime.md) · [Architecture guide (Korean)](docs/diagrams/architecture-guide.ko.md) · [Message contract](contracts/README.md)
 
 ---
 
+<a id="models"></a>
 <a id="fine-tuning"></a>
 
-## 🧠 What Fine-tuning Bought Us
+## 🧠 Models and Fine-tuning
 
-We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe's smile score** for faces. They found fewer than half of the laughs, and the original server did not listen for cheering or applause, although YAMNet scores both and finds about half of those clips. We trained four models in **Kaggle Notebooks** on public datasets, then measured each on clips and people kept out of training, the way the server sees them.
+We started from the off-the-shelf models in the Submission B design: published **YAMNet** for sound and **MediaPipe’s smile score** for faces. They found fewer than half of the laughs, and the original server did not listen for cheering or applause.
 
-| Version · input | Training data | What we trained | Kaggle notebook |
-|---|---|---|---|
-| V1 · sound | FSD50K, extra Freesound gasps, VocalSound negatives, Zeroth-Korean speech behind clips | LoRA (rank 6) on AST query/value in all 12 layers + new 6-way head: **225,798 trainable numbers, ~1 MB file** | 4 · [`em11-ast-finetune`](server/tools/kaggle/em11-ast-finetune.ipynb) |
-| V1 · face | FER2013 + FER+ labels, CelebA, RAVDESS, GRID | ConvNeXt-Tiny on YuNet-aligned 112 px faces, every layer | 5 · [`em-face-convnext`](server/tools/kaggle/em-face-convnext.ipynb) |
-| V2 · sound | FSD50K development set | Output layer on frozen YAMNet embeddings, 14 epochs | 3 · [`em11-finetune`](server/tools/kaggle/em11-finetune.ipynb) |
-| V2 · face | Same face data and splits | 52 blendshapes + 3 head-pose values → 55·32·2 network, **1,858 weights** | 6 · [`em-face-mediapipe`](server/tools/kaggle/em-face-mediapipe.ipynb) |
+**Why AST and ConvNeXt for V1.** The V1 server has a GPU, so it can afford larger models. For sound we chose **AST** (Audio Spectrogram Transformer): as published, it already ranked laughter and screams better than YAMNet in our comparison ([EM-11](docs/em-11-model-comparison.md), section 6). For faces, **YuNet** finds and aligns each face, even far from the camera, and **ConvNeXt-Tiny** scores its expression; it ranked expressions better than MediaPipe in every condition we tested ([face study](docs/face-models.md)). V2 must run on a CPU, so it keeps **YAMNet** and **MediaPipe Face Landmarker**.
+
+We fine-tuned all four models in **Kaggle Notebooks** on public datasets:
+
+| Version · input | Base model | What we trained | Training data | Notebook |
+|---|---|---|---|---|
+| V1 · sound | AST (Audio Spectrogram Transformer), ≈87 M parameters | LoRA (rank 6) on query/value in all 12 layers + a new 6-way output layer: **225,798 trainable numbers (0.26%), a ~1 MB file** | FSD50K, extra Freesound gasps, VocalSound negatives, Zeroth-Korean speech mixed behind clips | [`em11-ast-finetune`](server/tools/kaggle/em11-ast-finetune.ipynb) |
+| V1 · face | YuNet (finds faces) + ConvNeXt-Tiny | Every ConvNeXt layer, on YuNet-aligned 112 px faces | FER2013 + FER+ labels, CelebA, RAVDESS, GRID | [`em-face-convnext`](server/tools/kaggle/em-face-convnext.ipynb) |
+| V2 · sound | YAMNet, 3.7 M parameters | Only the output layer, on frozen YAMNet embeddings (14 epochs) | FSD50K development set | [`em11-finetune`](server/tools/kaggle/em11-finetune.ipynb) |
+| V2 · face | MediaPipe Face Landmarker | A small network on its 52 blendshapes + 3 head-pose values: **1,858 weights** | Same face data and splits | [`em-face-mediapipe`](server/tools/kaggle/em-face-mediapipe.ipynb) |
+
+Both face models give two scores, `laugh` and `startled`. Every level was chosen on development clips and validation people only; the results below use clips and people kept out of both training and tuning, processed the way the server sees them.
+
+[Audio study (EM-11)](docs/em-11-model-comparison.md) · [Face study](docs/face-models.md) · [Model files and setup](docs/app-versions.md#the-model-files)
+
+---
+
+<a id="results"></a>
+
+## 📊 Results: What Fine-tuning Bought Us
 
 ### Sound: reactions found on evaluation clips (strong sound alone)
 
@@ -79,12 +105,12 @@ We started from the off-the-shelf models in the Submission B design: published *
 | Applause (100) | 58 (58%)\* | **81 (81%)** | 69 (69%) |
 | **All five (577)** | **306 (53.0%)** | **441 (76.4%)** | **359 (62.2%)** |
 
-\* The original server was not set up for cheering or applause, but published YAMNet scores both. These two cells use levels chosen on the dev clips with the study's rule ([EM-11](docs/em-11-model-comparison.md), section 6); V1 and V2 use the app's own rule for these two ([rules](docs/app-versions.md)), so these rows compare only roughly. On laughter, scream and gasp all three models work at the same false-event budget: 204 of 392 clips (52.0%) for the baseline, 286 (73.0%) for V1, 236 (60.2%) for V2.
+\* The original server did not detect cheering or applause; these cells use levels chosen with the study’s rule ([EM-11](docs/em-11-model-comparison.md), section 6), so these two rows compare only roughly. On laughter, scream and gasp all three models work at the same false-event budget.
 
-- **V1 finds 23.4 points more** (53.0% → 76.4%), and the laughter gain is significant (44% → 72%, p < .0001). At the baseline's false-event budget it opens fewer false screams and gasps (113 → 37, 215 → 100) but slightly more false laughs (98 → 104). Ranking quality (AP) rose most where the baseline was weakest: gasp .223 → .611, laughter .633 → .840.
-- **V2 gains 9.2 points** (53.0% → 62.2%) with the same network, the same input and the same 6 ms per window as the published model. The laughter gain is significant (44% → 57%, p < .0001); it finds 4 fewer screams (not significant). At the baseline's false-event budget it also opens **fewer false events** than the baseline on all three original reactions (laughter 98 → 74, scream 113 → 55, gasp 215 → 175).
+- **V1 finds 23.4 points more** (53.0% → 76.4%); laughter rises from 44% to 72% (p < .0001). At the baseline’s false-event budget it opens far fewer false screams and gasps (113 → 37, 215 → 100), and slightly more false laughs (98 → 104).
+- **V2 gains 9.2 points** (53.0% → 62.2%) with the same network and the same 6 ms per window as the published YAMNet; laughter rises from 44% to 57% (p < .0001). It also opens fewer false events than the baseline on all three original reactions (laughter 98 → 74, scream 113 → 55, gasp 215 → 175).
 
-### Face: smiles found vs. false opens (people never seen in training)
+### Face: laughing faces found vs. false opens (people never seen in training)
 
 | Model | Laughing faces found (of 256) | False opens (of 2,304) |
 |---|---|---|
@@ -92,9 +118,7 @@ We started from the off-the-shelf models in the Submission B design: published *
 | **V1 · ConvNeXt-Tiny** | **231 (90%)** | 426 (18%) |
 | **V2 · MediaPipe + head** | 139 (54%) | **239 (10%)** |
 
-Both face models cut false opens (−34% and −63%). V1 also finds more, including faces far from the camera, where MediaPipe finds a face in only 1% of frames. V2 finds fewer, which is acceptable because **a face never opens a reaction on its own**; it only lets a weaker sound count, so a wrong face is the more expensive error.
-
-[Audio study (EM-11)](docs/em-11-model-comparison.md) · [Face study](docs/face-models.md) · [Rules and thresholds](docs/app-versions.md)
+Both face models cut false opens (−34% and −63%). V1 also finds more, including faces far from the camera, where MediaPipe finds a face in only 1% of frames. V2 finds fewer, which we accept: because a face only backs up a sound, a wrong face is the more expensive error.
 
 ---
 
@@ -102,7 +126,7 @@ Both face models cut false opens (−34% and −63%). V1 also finds more, includ
 
 ## 🗜️ Traffic: What Compression Saves
 
-The detector needs only what a person would need to judge a reaction: a small frame every 0.5 s and mono speech-band audio. Everything else stays on the PC. We measured the same 12-second input (a fixed portrait and a recorded laugh) through the real client and server with each payload:
+The detector needs only what a person would need to judge a reaction: a small frame every 0.5 s and mono speech-band audio. Everything else stays on the PC. We sent the same 12-second input (a fixed portrait and a recorded laugh) through the real client and server with each payload:
 
 | Payload (V1) | Uploaded per 12 s | Bitrate | Per hour | 2-hour movie | vs. raw | Face found (of 23 windows) |
 |---|---|---|---|---|---|---|
@@ -120,39 +144,9 @@ xychart-beta
     bar [1361, 162, 29, 20, 0]
 ```
 
-- **WebP + Opus is 82.1% smaller than JPEG + PCM** and 97.9% smaller than raw. All three V1 runs delivered the same laughter event (OPEN → UPDATE → FINAL) with zero dropped audio chunks.
-- **What it cost:** the face detector found a face in 18 of 23 windows instead of 23. That is why Q87 is the default and Q80/Q75 are opt-in: the smaller files are measured, but their effect on expression accuracy is not.
-- Codecs are negotiated independently, so a peer without WebP or Opus falls back to JPEG/RGB or PCM instead of failing.
-- Per-hour figures scale the fixed-portrait test; a moving scene measured 124,976 B per 12 s at Q87 (≈37 MB/h). Byte totals are WebSocket payloads only (no TCP/TLS framing or control messages). [Upload study](docs/v1-upload-quality.md)
-
----
-
-<a id="on-device"></a>
-
-## 📺 Why V2 Must Fit LG Hardware
-
-The goal is to run the same flow where people actually watch together: an **LG smart TV**, the **CLOiD home robot**, or an **LG gram** laptop. None of them has a datacenter GPU.
-
-| Target | Processor (public information) | What it means for us |
-|---|---|---|
-| LG OLED evo 2026 (C6, G6, W6) | **α11 AI Processor 4K Gen3**, an LG SoC with a "Dual AI Engine"; LG reports a 5.6× NPU gain over the 2025 α9 Gen8 | LG uses that NPU for picture and sound processing, so a third-party detector should plan on the Arm CPU budget left beside webOS |
-| Earlier LG OLED (2024) | α9 family on a **quad-core Arm Cortex-A78 CPU + Mali-G510 GPU** (Arm) | A realistic floor for installed TVs: four mobile-class cores, no CUDA |
-| LG CLOiD (CES 2026) | An LG **chipset integrated into the head** that acts as the robot's brain; LG has not published its model or specifications | Shared with LG's own vision-language and vision-language-action models, so a reaction detector must be a small guest |
-| LG gram | Laptop x86 CPU | Same as our test PC |
-
-That is why V2 uses **small models** and V1 does not try to run on a device:
-
-| | V1 · server models | V2 · on-device models |
-|---|---|---|
-| Sound | AST: ≈85 M params. **141 ms per window on 2 CPU threads** (needs a GPU: 11 ms on a T4) | YAMNet: **3.7 M params, 6.1 ms per window on 2 CPU threads** (23× faster) |
-| Face | YuNet + ConvNeXt-Tiny: `convnext.onnx` ≈110 MB, 24–71 ms on 2 CPU threads | MediaPipe Face Landmarker + a **1,858-weight** head (a few dozen KB) |
-| Budget per 0.48 s window | Too heavy for a shared TV CPU | Fits with room to spare on a desktop CPU |
-
-**AST in int8 on a CPU (2026-12-03, not yet validated on our clips).** With `--ast-device cpu-int8` the V1 sound model runs from `ast-int8.onnx`: the same merged AST, its linear layers quantized to int8 with ONNX Runtime ([`server/tools/ast_int8.py`](server/tools/ast_int8.py)). On 2 threads of an x86 cloud CPU the worker answered a window in **27.5 ms instead of 103.5 ms (3.8× faster)**, and the file shrank from 341 MB to 87 MB. These timings used the AST's architecture with **random weights**, because our weights live on the team server; speed does not depend on the weights, but accuracy does. Scores moved by at most 0.027 on those weights. Before int8 replaces fp32 anywhere, `ast_int8.py compare` must show on our evaluation clips that no event changes at the server levels. If it holds, V1's sound recall (76.4%) no longer needs a GPU: about 6% of two CPU threads per 0.48 s hop.
-
-**V1 face model on the GPU (2026-12-03).** V1 had installed the CPU build of ONNX Runtime, so ConvNeXt ran on two CPU threads even on a GPU host; that is the likely cause of the 46.2 ms face time against 13.5 ms for sound measured on RunPod (below). The image now installs `onnxruntime-gpu` with its CUDA and cuDNN wheels ([`server/requirements-face-convnext-gpu.txt`](server/requirements-face-convnext-gpu.txt)), the face worker logs the provider it got, and with `ENCORE_REQUIRE_GPU=1` it refuses to start on the CPU. The new face time on AWS is still to be measured.
-
-**What we measured and what we did not.** The December 1 V2 build ran end-to-end over loopback on a PC CPU at 10 and 25 fps (faces in 87/87 windows, zero dropped audio). We have **not** run it on a TV or on CLOiD. YAMNet is a MobileNet that ports routinely to mobile NPUs, and both team heads are tiny, so V2 is the version we would port first; the port itself is future work.
+- **WebP + Opus is 82.1% smaller than JPEG + PCM.** All three V1 runs delivered the same laughter event (OPEN → UPDATE → FINAL) with zero dropped audio chunks.
+- **What it cost:** the face detector found a face in 18 of 23 windows instead of 23. That is why Q87 is the default and Q80/Q75 are opt-in.
+- Codecs are negotiated separately, so a peer without WebP or Opus falls back to JPEG/RGB or PCM instead of failing. A moving scene measured 124,976 B per 12 s at Q87 (≈37 MB/h). [Upload study](docs/v1-upload-quality.md)
 
 ---
 
@@ -173,7 +167,27 @@ That is why V2 uses **small models** and V1 does not try to run on a device:
 | Model update | Swap files on the server once | Ship to every device | V1 easier |
 | Fits LG TV / CLOiD | No | **Designed to** (not yet ported) | |
 
-**The trade in one sentence:** V2 gives up about **14 points of sound recall and 36 points of face recall**, and in return sends **zero bytes**, needs **no GPU**, works **offline**, and opens **44% fewer false face matches**. Both versions still find more than the off-the-shelf baseline (53.0% sound recall). We kept both because they answer different deployments: V1 where a home has bandwidth and the service runs a GPU, V2 where the device is the product.
+**The trade in one sentence:** V2 gives up about **14 points of sound recall and 36 points of face recall**, and in return sends **zero bytes**, needs **no GPU**, works **offline**, and opens **44% fewer false face matches**. Both still beat the off-the-shelf baseline (53.0% sound recall). We kept both because they suit different deployments: V1 where a home has bandwidth and the service runs a GPU, V2 where the device is the product.
+
+<a id="on-device"></a>
+
+### Why V2 must fit LG hardware
+
+The goal is to run where people actually watch together: an **LG smart TV**, the **CLOiD home robot** or an **LG gram** laptop. None of them has a datacenter GPU.
+
+| Target | Processor (public information) | What it means for us |
+|---|---|---|
+| LG OLED evo 2026 (C6, G6, W6) | **α11 AI Processor 4K Gen3**; LG reports a 5.6× NPU gain over the 2025 α9 Gen8 | LG uses that NPU for picture and sound, so a third-party detector should plan on the Arm CPU left beside webOS |
+| Earlier LG OLED (2024) | α9 family on a **quad-core Arm Cortex-A78 + Mali-G510** | A realistic floor for installed TVs: four mobile-class cores, no CUDA |
+| LG CLOiD (CES 2026) | An LG chipset in the head; model and specifications unpublished | Shared with LG’s own robot models, so a reaction detector must be a small guest |
+
+| | V1 · server models | V2 · on-device models |
+|---|---|---|
+| Sound | AST, ≈87 M parameters: **141 ms per window on 2 CPU threads**, 11 ms on a T4 | YAMNet, 3.7 M parameters: **6.1 ms per window on 2 CPU threads** (23× faster) |
+| Face | YuNet + ConvNeXt-Tiny (`convnext.onnx` ≈110 MB): 24–71 ms on 2 CPU threads | MediaPipe Face Landmarker + a 1,858-weight head (a few dozen KB) |
+| Budget per 0.48 s window | Too heavy for a shared TV CPU | Fits with room to spare on a desktop CPU |
+
+We have **not** run V2 on a TV or on CLOiD yet. YAMNet is a MobileNet that ports routinely to mobile NPUs and both team heads are tiny, so V2 is the version we would port first. An int8 AST that may let V1 run on a CPU, and moving V1’s face model onto the GPU, are measured in [app versions](docs/app-versions.md#speed-int8-ast-on-a-cpu-convnext-on-the-gpu-2026-12-03).
 
 ---
 
@@ -185,11 +199,11 @@ Each row was a real fork in the project. The linked documents keep the measureme
 
 | Question | What we tried | What we chose, and why |
 |---|---|---|
-| Server or device? | One server design (Submission B) | **Both share the same reaction rules and event format.** Choose `--profile v1` for the remote GPU or `--profile v2` for local CPU inference. The desktop records the clips in either mode. |
+| Server or device? | One server design (Submission B) | **Both, sharing the reaction rules and event format.** `--profile v1` uses the remote GPU, `--profile v2` the local CPU. The desktop records the clips in either mode |
 | Fine-tune all of YAMNet or only its head? | `yamnet-full` and `yamnet-head` | **Head only.** Full fine-tuning found more laughs (65%) but opened *more* false laughs (132 vs 98) and screams (189 vs 113). The head was the only variant that beat the baseline on both recall and false events |
-| Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because thresholds came from one fold with 12 gasp clips. We traced it, trained four more fold models so that each of the 2,790 dev clips was scored by a model that never saw it, and chose thresholds on all of them. The second run passed except one condition (104 vs 98 false laughs), which we accepted and recorded |
-| Which face model? | ConvNeXt-Tiny, a network on MediaPipe values | **Neither passed the bar we set before running them.** We use them because they open wrongly far less than MediaPipe's smile, and we restricted faces to *supporting* a sound, never opening one |
-| How small can the upload be? | RGB → JPEG → WebP + Opus, Q87/Q80/Q75 | **WebP Q87 + Opus 24 kbps by default.** Q75 saves another 31% but its effect on expression accuracy is unmeasured, so it stays opt-in |
+| Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because its thresholds came from one fold with 12 gasp clips. We trained four more fold models so that every dev clip was scored by a model that never saw it, and chose thresholds on all of them. The second run passed except for one condition (104 vs 98 false laughs), which we accepted and recorded |
+| Which face model? | ConvNeXt-Tiny, a network on MediaPipe values | **Neither passed the bar we set before running them.** We use them because they open wrongly far less than MediaPipe’s smile, and a face may only back up a sound, never open a reaction |
+| How small can the upload be? | RGB → JPEG → WebP + Opus, Q87/Q80/Q75 | **WebP Q87 + Opus 24 kbps by default.** Q75 saves another 31%, but its effect on expression accuracy is unmeasured, so it stays opt-in |
 | Where do clips live? | Server-side storage in early drafts | **Only on the PC.** The server returns timestamps, not media. Its history in Amazon RDS stores FINAL metadata only |
 | How do we avoid fooling ourselves? | — | Thresholds chosen on dev clips and validation people only. Where evaluation clips were looked at, the report says so. Licences (FSD50K partly, CelebA, RAVDESS: non-commercial) are flagged before any use outside the course |
 
@@ -199,28 +213,26 @@ Each row was a real fork in the project. The linked documents keep the measureme
 
 ## ✅ Verification
 
-The V1 figures below were measured on our earlier GPU host, a RunPod Pod with an RTX 4000 Ada, before V1 moved to AWS. They will be replaced with measurements from the AWS deployment.
-
-| Area | Result |
+| Check | Result |
 |---|---|
-| V1 · RunPod (earlier GPU host) | Team AST LoRA and ConvNeXt weights passed checksum checks on an RTX 4000 Ada. `/livez` and `/readyz` returned HTTP 200. A recorded laugh produced OPEN → UPDATE → FINAL inside the Pod; reconnect replay returned one final event. Median server inference at Q87: sound 13.5 ms, face 46.2 ms |
-| V2 · December 1 loopback build | Both team weights and Face Landmarker matched their SHA-256. At 10 and 25 fps each 30-second run had faces in 87/87 windows, zero dropped audio, three SQLite revisions, and a ready WebM that decoded |
-| Storage | PostgreSQL 18.6 held one FINAL row whose JSON exactly matched the PC's SQLite FINAL |
-| Tests | 383 client tests passed, 2 skipped. CI: `Client integration` and `Server deployment smoke` on Ubuntu |
-
-**Known limits.** Sound and face were evaluated separately, not together on a real audience. The figures above for V1 come from RunPod, not yet from the AWS deployment. V2 has not been ported to LG hardware. Per-requirement status: [R1–R11 acceptance record](docs/em-28-acceptance.md).
+| Tests (2026-12-07) | 773 passed, 5 skipped (client: 383 passed, 2 skipped). The skipped Redis and PostgreSQL tests pass against real databases. CI runs `Client integration` and `Server deployment smoke` on Ubuntu |
+| V1 server path, locally (2026-12-07) | Started as on AWS (`--profile server --redis-inference --record-history`) with local Redis 7 and PostgreSQL 16, and the team’s AST and ConvNeXt weights on a CPU. 15 recorded clips sent at real-time pace as WebP + Opus produced 28 laughter events, the same as scoring them directly. All 28 FINALs in PostgreSQL matched what the PC received |
+| V2 in-process queue (2026-12-07) | The same 15 clips at real-time pace: 778 chunks, 0 dropped, a face in 759 of 763 frames |
+| V1 on a GPU (RunPod, before AWS) | Team weights passed checksum checks on an RTX 4000 Ada; `/livez` and `/readyz` returned 200; a recorded laugh produced OPEN → UPDATE → FINAL. Median inference at Q87: sound 13.5 ms, face 46.2 ms (ConvNeXt then ran on the CPU) |
+| V2 recording (2026-12-01) | With the trained V2 models at 10 and 25 fps, each 30-second run saved a ready WebM that decoded, three SQLite revisions, and faces in 87/87 windows |
+| Storage | PostgreSQL 18.6 held one FINAL row whose JSON exactly matched the PC’s SQLite FINAL |
 
 <details>
 <summary>Evidence for each runtime path</summary>
 
-| Path | Evidence | Remaining demonstration |
+| Path | Evidence | Still to show |
 |---|---|---|
-| V1 remote inference (RunPod) | On an RTX 4000 Ada, the team's AST LoRA and ConvNeXt weights passed checksum checks. Both health probes returned HTTP 200. A fixed face and recorded laugh sent over the Pod's loopback WebSocket produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Repeat on the AWS deployment from the presentation laptop through SSM and reopen the resulting local WebM. Ubuntu recorder tests already saved and decoded WebMs for raw and MJPEG camera inputs. |
-| V2 · December 4 in-process queue | With socket connections and listeners disabled, the trained CPU models processed 50 chunks of recorded audio paired with a fixed face. A laughter event reached OPEN, UPDATE and FINAL with zero dropped audio chunks. | Test with a live webcam and microphone on the target PC. |
-| V2 · December 1 loopback build | Both Kaggle exports and the public Face Landmarker matched the expected hashes. At both 10 and 25 fps, a fixed face and recorded laugh produced one ready VP8/Opus WebM covering a full 30 s, three SQLite revisions, face detection in 87/87 windows and zero audio drops. A separate 1 s camera outage remained visible after the cadence fix. | Verify the presentation webcam and microphone. GStreamer decoded both tracks. The FFmpeg 8.0.1 end-of-file Opus warning also appeared on a control WebM. See the [test results and Kaggle sources](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01). |
-| PC storage | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite. One event produced OPEN, UPDATE and FINAL at cursors 1, 2 and 3. | The desktop journal is in main through [PR #88](https://github.com/SWE-encore/encoremoment/pull/88). `--log PATH` also records a JSON Lines trace. |
-| Server storage | With history enabled, a SQLite outbox retries FINAL delivery to PostgreSQL. In a storage test using a deterministic audio detector and an isolated PostgreSQL 18.6 instance, `reaction_events` contained one FINAL row whose JSON exactly matched the desktop SQLite FINAL. | On AWS, history is on: each rollout's smoke test reads its FINAL back from RDS over verified TLS (`deploy/aws-v1/verify.py`). |
-| Deployment | The RunPod service used three Python environments and a 50 GB volume. V1 now deploys to AWS with CloudFormation, K3s, Redis Streams and RDS ([PR #93](https://github.com/SWE-encore/encoremoment/pull/93)). | Record the AWS rollout's health probes, inference times and RDS FINAL here. |
+| V1 on AWS | Each rollout sends a labelled laugh inside the cluster, expects a laughter FINAL from `ast-lora`, then reads the same FINAL from RDS over verified TLS (`deploy/aws-v1/verify.py`). | Record a rollout’s health probes, inference times and RDS FINAL here, and reopen a WebM saved from the presentation laptop through SSM. |
+| V1 server path, locally | `/livez` and `/readyz` returned 200 once the worker’s Redis heartbeats named both models. The queues ended with 0 pending after 793 sound jobs and 778 face jobs. | Repeat on the T4. |
+| V1 remote inference (RunPod) | Over the Pod’s loopback WebSocket, a fixed face and recorded laugh produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Superseded by AWS. |
+| V2 in-process queue | Since December 4 the app calls the detector directly: no socket and no listener. With the trained CPU models, recorded clips reach OPEN, UPDATE and FINAL with zero dropped chunks. | Test with a live webcam and microphone on the target PC. |
+| PC recording | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite at cursors 1, 2 and 3. GStreamer decoded both tracks of the December 1 runs ([details, Korean](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01)). | `--log PATH` also records a JSON Lines trace. |
+| Server storage | A SQLite outbox retries FINAL delivery to PostgreSQL. With a deterministic audio detector and an isolated PostgreSQL 18.6, `reaction_events` held one FINAL row matching the desktop’s. | — |
 
 </details>
 
@@ -245,15 +257,14 @@ cd client && ../.venv/bin/python -m encore_client --demo
 
 `--demo` starts a built-in fake server that replays recorded events, so the timeline, Highlights and saved clips work without a camera or a model. Click **Open video**, then **Start session**.
 
-**With real detection** (model folders from the Kaggle outputs: [setup](docs/app-versions.md)):
+**With real detection** (model folders from the Kaggle outputs: [setup](docs/app-versions.md#the-model-files)):
 
 ```bash
 # V2 · on-device: nothing leaves the computer
 PYTHONPATH=client .venv/bin/python -m encore_client --no-player --mic --profile v2 \
   --models "$PWD/models-device" --face-python "$PWD/.venv-face/bin/python"
 
-# V1 · AWS GPU: deploy once (deploy/aws-v1/README.md), forward the server's port, then connect
-#   (keep the port forward from "Connect the desktop app" in deploy/aws-v1/README.md running)
+# V1 · AWS GPU: deploy once and keep the SSM port forward running (deploy/aws-v1/README.md), then connect
 PYTHONPATH=client .venv/bin/python -m encore_client --profile v1 --no-player --mic --server ws://127.0.0.1:8765
 ```
 
@@ -292,14 +303,14 @@ client/encore_client/
 server/encore_server/
   server.py, stream.py, session.py      WebSocket session, replay cursor
   profiles.py                           V1 (`server`) and V2 (`device`) model sets
-  ast_worker.py, face_worker.py         V1 GPU sound worker (or int8 on a CPU) and face worker
-  audio.py, vision.py, fusion.py        sound and face scoring, EM-11 rules
+  score_queue.py                        Redis Streams scoring jobs for the V1 GPU worker
+  ast_worker.py, face_worker.py         V1 sound worker (GPU, or int8 on a CPU) and face worker
+  audio.py, vision.py, fusion.py        sound and face scoring, reaction rules
   detector.py, history.py               events, PostgreSQL history (Amazon RDS on AWS)
 server/tools/kaggle/                    training notebooks 1–6
 server/tools/model_folder.py            assembles a model folder and checks SHA-256
 server/tools/ast_int8.py                exports the int8 AST and compares it with fp32
-contracts/                              message schema, fixtures, clip-window reference rules
-server/encore_server/score_queue.py     Redis Streams scoring jobs for the V1 GPU worker
+contracts/                              message schema, fixtures, clip-window rules
 deploy/aws-v1/                          AWS stack, rollout over SSM, RDS check
 deploy/                                 Docker Compose, Kubernetes, smoke test
 docs/                                   studies, acceptance record, diagrams
@@ -314,15 +325,16 @@ client/tab-demo/                        Chrome tab prototype (labelled prototype
 | Topic | Document |
 |---|---|
 | Runtime data flow and model sources | [docs/desktop-runtime.md](docs/desktop-runtime.md) |
-| V1/V2 profiles and thresholds | [docs/app-versions.md](docs/app-versions.md) |
+| V1/V2 profiles, reaction rules and levels | [docs/app-versions.md](docs/app-versions.md) |
 | V1 on AWS (EC2, K3s, Redis Streams, RDS) | [deploy/aws-v1/README.md](deploy/aws-v1/README.md) |
 | Audio model study and fine-tuning | [docs/em-11-model-comparison.md](docs/em-11-model-comparison.md) |
 | Face model study | [docs/face-models.md](docs/face-models.md) |
+| Echo cancellation | [docs/em-10-aec-evaluation.md](docs/em-10-aec-evaluation.md) |
 | Upload size and image quality | [docs/v1-upload-quality.md](docs/v1-upload-quality.md) |
-| Architecture diagrams (Korean) | [docs/diagrams/architecture-guide.ko.md](docs/diagrams/architecture-guide.ko.md) |
+| Architecture guide (Korean) | [docs/diagrams/architecture-guide.ko.md](docs/diagrams/architecture-guide.ko.md) · [December 1 draw.io diagrams](docs/diagrams/encore-moment.drawio) |
 | Requirement acceptance (R1–R11) | [docs/em-28-acceptance.md](docs/em-28-acceptance.md) |
-| Message contract | [contracts/README.md](contracts/README.md) |
-| Deployment and server history | [deploy/README.md](deploy/README.md) |
+| Message contract and clip rules | [contracts/README.md](contracts/README.md) |
+| Docker Compose, Kubernetes and server history | [deploy/README.md](deploy/README.md) |
 | Course submissions | [Architecture and implementation (C/D)](documents/encore_moment_submission_cd.pdf) · [Earlier submissions](documents/README.md) |
 | Project blog | [Encore Moment on Notion](https://app.notion.com/p/LG-Encore-Moment-427f3ee262f481d0a12dca4850f76097) |
 
