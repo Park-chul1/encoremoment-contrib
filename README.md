@@ -102,7 +102,7 @@ Both face models cut false opens (−34% and −63%). V1 also finds more, includ
 
 ## 🗜️ Traffic: What Compression Saves
 
-The detector needs only what a person would need to judge a reaction: a small frame every 0.48 s and mono speech-band audio. Everything else stays on the PC. We measured the same 12-second input (a fixed portrait and a recorded laugh) through the real client and server with each payload:
+The detector needs only what a person would need to judge a reaction: a small frame every 0.5 s and mono speech-band audio. Everything else stays on the PC. We measured the same 12-second input (a fixed portrait and a recorded laugh) through the real client and server with each payload:
 
 | Payload (V1) | Uploaded per 12 s | Bitrate | Per hour | 2-hour movie | vs. raw | Face found (of 23 windows) |
 |---|---|---|---|---|---|---|
@@ -190,7 +190,7 @@ Each row was a real fork in the project. The linked documents keep the measureme
 | Is AST worth it? | AST as published lost much of its advantage on our 0.975 s windows (gasp AP .341 vs .482 on whole clips) | **LoRA on the short window**, plus Freesound gasps and Korean speech behind clips. Our **first run failed** our own bar (fewer screams, p = .009) because thresholds came from one fold with 12 gasp clips. We traced it, trained four more fold models so that each of the 2,790 dev clips was scored by a model that never saw it, and chose thresholds on all of them. The second run passed except one condition (104 vs 98 false laughs), which we accepted and recorded |
 | Which face model? | ConvNeXt-Tiny, a network on MediaPipe values | **Neither passed the bar we set before running them.** We use them because they open wrongly far less than MediaPipe's smile, and we restricted faces to *supporting* a sound, never opening one |
 | How small can the upload be? | RGB → JPEG → WebP + Opus, Q87/Q80/Q75 | **WebP Q87 + Opus 24 kbps by default.** Q75 saves another 31% but its effect on expression accuracy is unmeasured, so it stays opt-in |
-| Where do clips live? | Server-side storage in early drafts | **Only on the PC.** The server returns timestamps, not media. Optional server history stores FINAL metadata only |
+| Where do clips live? | Server-side storage in early drafts | **Only on the PC.** The server returns timestamps, not media. Its history in Amazon RDS stores FINAL metadata only |
 | How do we avoid fooling ourselves? | — | Thresholds chosen on dev clips and validation people only. Where evaluation clips were looked at, the report says so. Licences (FSD50K partly, CelebA, RAVDESS: non-commercial) are flagged before any use outside the course |
 
 ---
@@ -206,7 +206,7 @@ The V1 figures below were measured on our earlier GPU host, a RunPod Pod with an
 | V1 · RunPod (earlier GPU host) | Team AST LoRA and ConvNeXt weights passed checksum checks on an RTX 4000 Ada. `/livez` and `/readyz` returned HTTP 200. A recorded laugh produced OPEN → UPDATE → FINAL inside the Pod; reconnect replay returned one final event. Median server inference at Q87: sound 13.5 ms, face 46.2 ms |
 | V2 · December 1 loopback build | Both team weights and Face Landmarker matched their SHA-256. At 10 and 25 fps each 30-second run had faces in 87/87 windows, zero dropped audio, three SQLite revisions, and a ready WebM that decoded |
 | Storage | PostgreSQL 18.6 held one FINAL row whose JSON exactly matched the PC's SQLite FINAL |
-| Tests | 375 client tests passed, 2 skipped. CI: `Client integration` and `Server deployment smoke` on Ubuntu |
+| Tests | 383 client tests passed, 2 skipped. CI: `Client integration` and `Server deployment smoke` on Ubuntu |
 
 **Known limits.** Sound and face were evaluated separately, not together on a real audience. The figures above for V1 come from RunPod, not yet from the AWS deployment. V2 has not been ported to LG hardware. Per-requirement status: [R1–R11 acceptance record](docs/em-28-acceptance.md).
 
@@ -294,7 +294,7 @@ server/encore_server/
   profiles.py                           V1 (`server`) and V2 (`device`) model sets
   ast_worker.py, face_worker.py         V1 GPU sound worker (or int8 on a CPU) and face worker
   audio.py, vision.py, fusion.py        sound and face scoring, EM-11 rules
-  detector.py, history.py               events, optional PostgreSQL history
+  detector.py, history.py               events, PostgreSQL history (Amazon RDS on AWS)
 server/tools/kaggle/                    training notebooks 1–6
 server/tools/model_folder.py            assembles a model folder and checks SHA-256
 server/tools/ast_int8.py                exports the int8 AST and compares it with fp32
