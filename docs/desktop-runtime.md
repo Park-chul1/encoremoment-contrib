@@ -13,8 +13,8 @@ flowchart TB
     events -->|Capture timestamps| export["GStreamer WebM export"]
     ring --> export
     events -->|Accepted by client| local["Client SQLite delivery log"]
-    heavy -.->|Optional FINAL history| outbox["Server SQLite outbox"]
-    outbox --> pg["PostgreSQL"]
+    heavy -->|FINAL history| outbox["Server SQLite outbox"]
+    outbox --> pg["Amazon RDS PostgreSQL"]
 ```
 
 ## Where each model comes from
@@ -40,6 +40,6 @@ The online rules combine strong sound, or weaker sound with the corresponding fa
 | Detector → PC | `event_update` | Each revision carries an event ID, phase, reaction, intensity and capture timestamps. OPEN starts an event, repeat detections can produce UPDATE, and FINAL closes it. The PC exports once the post-trigger interval is available. |
 | Detector → PC | `control_ack`, `demo_scores` | Sensor controls receive acknowledgements. Eligible analysis windows can also deliver live scores for the UI. |
 
-Client SQLite records local session activity. WebM files and the JSON clip index remain on the PC. With server history enabled, finalized event metadata enters a durable server-side SQLite outbox and is written to PostgreSQL, including the Amazon RDS option. [Wire contract](../contracts/README.md) · [Server history](../deploy/README.md)
+Client SQLite records local session activity. WebM files and the JSON clip index remain on the PC. The V1 server on AWS records history: finalized event metadata enters a durable server-side SQLite outbox and is written to Amazon RDS PostgreSQL. Locally, `--record-history` turns on the same path for any PostgreSQL database. [Wire contract](../contracts/README.md) · [Server history](../deploy/README.md)
 
 Start V2 with `--profile v2 --models PATH --face-python PYTHON`. The earlier `--local-server device` option selects the same in-process worker. Up to two media chunks can wait while inference runs. When a third arrives, it replaces the oldest waiting chunk. Reaction events return to the desktop session in memory.

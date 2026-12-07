@@ -83,7 +83,7 @@ Faces, at these levels (the four conditions together; clips of people that no mo
 
 ## Limits
 
-This evaluation records the original Kaggle study. For the subsequent GPU test on RunPod (V1 has since moved to AWS), its 12-second paired audio/face input, and the verification still needed on the presentation PC, see the [December 1 runtime checks](../README.md#runtime-verification).
+This evaluation records the original Kaggle study. For the subsequent GPU test on RunPod (V1 has since moved to AWS), its 12-second paired audio/face input, and the verification still needed on the presentation PC, see the [runtime checks](../README.md#runtime-verification).
 
 - **Neither face model passed the bar** set before the runs (significantly more laugh clips than today's smile at a
   comparable level). They are used because they open wrongly less often; that was the team's choice.
@@ -193,6 +193,22 @@ server through an SSH tunnel.
    ```
 
 Stop the host after use. Sessions live in the server's memory; clips stay on the PC. To run this profile in containers, use the [Compose V1 GPU override](../deploy/README.md#run-the-fine-tuned-v1-profile-on-a-gpu) or the [Kubernetes V1 overlay](../deploy/k8s/README.md#fine-tuned-v1-profile).
+
+## Speed: int8 AST on a CPU, ConvNeXt on the GPU (2026-12-03)
+
+**AST in int8 on a CPU (not yet validated on our clips).** [`server/tools/ast_int8.py`](../server/tools/ast_int8.py)
+quantizes the linear layers of the merged AST to int8 with ONNX Runtime (`ast-int8.onnx`). On 2 threads of an x86
+cloud CPU the worker answered a window in **27.5 ms instead of 103.5 ms (3.8× faster)**, and the file shrank from
+341 MB to 87 MB. These timings used the AST's architecture with random weights, because our weights live on the team
+server: speed does not depend on the weights, accuracy does. Scores moved by at most 0.027 on those weights. Before
+int8 replaces fp32 anywhere, `ast_int8.py compare` must show on our evaluation clips that no event changes at the
+server levels. If it holds, V1's sound model no longer needs a GPU: about 6 % of two CPU threads per 0.48 s hop.
+
+**ConvNeXt on the GPU.** V1 first installed the CPU build of ONNX Runtime, so ConvNeXt ran on two CPU threads even on
+a GPU host; that is the likely cause of the 46.2 ms face time against 13.5 ms for sound measured on RunPod. The image
+now installs `onnxruntime-gpu` ([`requirements-face-convnext-gpu.txt`](../server/requirements-face-convnext-gpu.txt)),
+the face worker logs the provider it got, and with `ENCORE_REQUIRE_GPU=1` the server refuses to start on the CPU. The
+face time on AWS is still to be measured.
 
 ## Going back
 
