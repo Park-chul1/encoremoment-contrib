@@ -7,6 +7,9 @@ client/samples/
 .venv-linux/
 artifacts/
 *.pem
+client/encore_client/youtube-desktop.json
+client_secret_*.apps.googleusercontent.com.json
+encore-moment-youtube*.zip
 .env
 .env.*
 !.env.example

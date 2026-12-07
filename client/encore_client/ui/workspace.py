@@ -287,7 +287,7 @@ class Workspace(QWidget):
         links.addStretch(1)
         save = QPushButton("⤓  Save clips")
         save.setObjectName("link")
-        save.setToolTip("Saved clips: play, download as MP4 or delete.")
+        save.setToolTip("Saved clips: play, download, upload to YouTube or delete.")
         save.clicked.connect(lambda: self.open_details(self.clips))
         links.addWidget(save)
         self.new_session_btn = QPushButton("↻  New session")
@@ -656,6 +656,8 @@ class Workspace(QWidget):
         self.clips.play_file(path)
 
     def shutdown(self):
+        if self.clips.upload_dialog is not None:
+            self.clips.upload_dialog.reject()
         self.timer.stop()
         self.session_panel.timer.stop()
         if self.camera is not None:

@@ -257,6 +257,8 @@ cd client && ../.venv/bin/python -m encore_client --demo
 
 `--demo` starts a built-in fake server that replays recorded events, so the timeline, Highlights and saved clips work without a camera or a model. Click **Open video**, then **Start session**.
 
+**Upload a highlight to YouTube.** Use the team's configured `encore-moment-youtube.zip` release asset. In **Saved clips**, choose **Upload to YouTube…**, connect your channel and confirm the title and visibility (initially **Private**). The desktop sends the selected camera clip and room audio directly from your PC. The bounds match the clip preview. [Account connection and release setup](client/README.md#upload-a-saved-clip-to-youtube)
+
 **With real detection** (model folders from the Kaggle outputs: [setup](docs/app-versions.md#the-model-files)):
 
 ```bash

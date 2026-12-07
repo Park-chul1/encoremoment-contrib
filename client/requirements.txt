@@ -8,3 +8,7 @@ numpy>=1.26,<3
 soxr>=0.5,<2
 # JPEG and WebP analysis frames on compatible servers.
 Pillow>=10.3,<14
+google-api-python-client>=2.100,<3
+google-auth-oauthlib>=1.2,<2
+keyring>=25,<26
+imageio-ffmpeg>=0.6,<1

@@ -11,6 +11,29 @@ See the [root README](../README.md) for the common entry point and team workflow
 `ui_main.py` and `python -m encore_client.session` are aliases for the common entry point.
 The documentation below preserves implementation details for the player and EM-23. Earlier test counts describe their original validation; consult the PR for the latest integration results.
 
+## Upload a saved clip to YouTube
+
+Download and extract **encore-moment-youtube.zip** from a configured [team release](https://github.com/SWE-encore/encoremoment/releases), then install and launch the desktop app with the normal Quick Start. The archive includes the team's app registration. The standard Python install includes the Google upload client and an FFmpeg fallback on supported platforms.
+
+1. In **Saved clips**, select a ready or playable partial clip and click **Upload to YouTube…**.
+2. On first use, choose your channel in the Google browser window and grant the upload permission. The app remembers the connection in your OS credential store when available. On a device without an accessible store, the connection lasts for the app session. Use **Choose Google account** to switch.
+3. Review the title, description and visibility, initially **Private**. Click **Upload**, then **Open on YouTube** when YouTube confirms receipt.
+
+The upload uses the camera video and its recorded room audio. When the clip has editing borders, the app prepares just the chosen range in a temporary WebM. Clips without borders upload in full. The transfer resumes after brief interruptions while the dialog is open. If the final confirmation is lost, check YouTube Studio before retrying. To revoke access, remove Encore Moment from [Google Account connections](https://myaccount.google.com/connections).
+
+### One-time setup for the release maintainer
+
+1. In the team [Google Cloud project](https://console.cloud.google.com/apis/library/youtube.googleapis.com), enable **YouTube Data API v3**. Configure the Google Auth Platform consent screen for `https://www.googleapis.com/auth/youtube.upload`. In Testing, add the accounts that will try the app. Create a **Desktop app** OAuth client and download its JSON.
+2. Set the repository Actions secret **ENCORE_YOUTUBE_DESKTOP_JSON** to the downloaded Desktop app JSON. From a terminal with GitHub CLI access to this repository:
+
+   ```sh
+   gh secret set ENCORE_YOUTUBE_DESKTOP_JSON --repo SWE-encore/encoremoment < /path/to/desktop-client.json
+   ```
+
+3. Publishing a GitHub release attaches the configured ZIP automatically. Run **Package YouTube-enabled desktop client** manually to create a test artifact, or build the same archive locally with `python3 scripts/package-youtube-desktop.py --client-config /path/to/desktop-client.json`. The archive contains the distributable native app registration. Each recipient signs in separately. User tokens and service-account keys do not belong in the release secret.
+
+For a source checkout, click **Import app configuration…** in the upload dialog and select the team's JSON once. It takes effect immediately and is found on the next launch. Developers can also set `ENCORE_YOUTUBE_CLIENT_CONFIG` to an explicit file path. The lookup order is an existing override, the imported user configuration, then the bundled registration.
+
 # PC client
 
 The Encore Moment PC client (Python, PySide6, GStreamer). It currently contains the **controlled player**: the base that the session, sensing and clip features build on.
