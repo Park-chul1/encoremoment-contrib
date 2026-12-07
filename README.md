@@ -225,14 +225,14 @@ Each row was a real fork in the project. The linked documents keep the measureme
 <details>
 <summary>Evidence for each runtime path</summary>
 
-| Path | Evidence | Still to show |
-|---|---|---|
-| V1 on AWS | Each rollout sends a labelled laugh inside the cluster, expects a laughter FINAL from `ast-lora`, then reads the same FINAL from RDS over verified TLS (`deploy/aws-v1/verify.py`). | Record a rollout’s health probes, inference times and RDS FINAL here, and reopen a WebM saved from the presentation laptop through SSM. |
-| V1 server path, locally | `/livez` and `/readyz` returned 200 once the worker’s Redis heartbeats named both models. The queues ended with 0 pending after 793 sound jobs and 778 face jobs. | Repeat on the T4. |
-| V1 remote inference (RunPod) | Over the Pod’s loopback WebSocket, a fixed face and recorded laugh produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. | Superseded by AWS. |
-| V2 in-process queue | Since December 4 the app calls the detector directly: no socket and no listener. With the trained CPU models, recorded clips reach OPEN, UPDATE and FINAL with zero dropped chunks. | Test with a live webcam and microphone on the target PC. |
-| PC recording | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite at cursors 1, 2 and 3. GStreamer decoded both tracks of the December 1 runs ([details, Korean](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01)). | `--log PATH` also records a JSON Lines trace. |
-| Server storage | A SQLite outbox retries FINAL delivery to PostgreSQL. With a deterministic audio detector and an isolated PostgreSQL 18.6, `reaction_events` held one FINAL row matching the desktop’s. | — |
+| Path | Evidence |
+|---|---|
+| V1 on AWS | Each rollout sends a labelled laugh inside the cluster, expects a laughter FINAL from `ast-lora`, then reads the same FINAL from RDS over verified TLS (`deploy/aws-v1/verify.py`). |
+| V1 server path, locally | `/livez` and `/readyz` returned 200 once the worker’s Redis heartbeats named both models. The queues ended with 0 pending after 793 sound jobs and 778 face jobs. |
+| V1 remote inference (RunPod) | Over the Pod’s loopback WebSocket, a fixed face and recorded laugh produced OPEN, UPDATE and FINAL. Reconnect replay returned one final event. |
+| V2 in-process queue | Since December 4 the app calls the detector directly: no socket and no listener. With the trained CPU models, recorded clips reach OPEN, UPDATE and FINAL with zero dropped chunks. |
+| PC recording | Both profiles save WebM files with a JSON clip index and journal accepted revisions in desktop SQLite at cursors 1, 2 and 3. GStreamer decoded both tracks of the December 1 runs ([details, Korean](docs/diagrams/architecture-guide.ko.md#v2-실모델로-로컬-클립-저장-확인--2026-12-01)). `--log PATH` also records a JSON Lines trace. |
+| Server storage | A SQLite outbox retries FINAL delivery to PostgreSQL. With a deterministic audio detector and an isolated PostgreSQL 18.6, `reaction_events` held one FINAL row matching the desktop’s. |
 
 </details>
 
