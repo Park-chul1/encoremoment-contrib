@@ -23,8 +23,8 @@ from typing import Any, Callable
 # R10 clipping rule, in milliseconds.
 PRE_MS = 15_000  # P: context before the trigger
 POST_MS = 10_000  # Q: context after the trigger
-EXTEND_MS = 5_000  # E: extension per re-fire
-MAX_MS = 60_000  # L: maximum clip length
+MAX_MS = 90_000  # L: maximum clip length (1:30)
+MIN_PART_MS = 15_000  # shortest continuation part when a reaction outlasts L (0:15)
 
 PC_TO_SERVER = {"playback_anchor", "control_update", "audio_chunk"}
 SERVER_TO_PC = {"event_update", "control_ack"}
@@ -109,21 +109,35 @@ class ClipWindow:
 def clip_windows(triggers_ms: list[int]) -> list[ClipWindow]:
     """Apply the R10 clipping rule to an event's trigger times.
 
-    - First trigger t0 gives [t0 - P, t0 + Q].
-    - A re-fire at t <= current end extends the end by E, capped at start + L.
-    - A re-fire at t <= end when the clip is already L long starts a new clip
-      [t - P, t + Q] linked to the previous one.
-    - A re-fire after the current end starts a new, unlinked clip.
+    Every trigger t asks for the footage [t - P, t + Q]. Those intervals are
+    merged, and each merged run is cut into back-to-back clips of at most L:
+
+    - A trigger whose interval touches the current clip moves its end to
+      t + Q if that is later. A burst of re-fires therefore ends the clip
+      Q after the last one, instead of adding a fixed amount per re-fire.
+    - When the run outgrows L, the current clip is cut and a continuation
+      clip, linked to it, starts exactly where it ends: no footage is in two
+      clips. The cut is placed so the continuation is at least MIN_PART long,
+      so a reaction that just passes L never leaves a one-second part.
+    - A trigger whose interval starts after the current clip ends starts a
+      new, unlinked clip [t - P, t + Q].
+
+    Only the last clip ever changes; earlier ones are final as soon as the
+    next one exists, so the PC can export them while the event is open.
     """
     windows: list[ClipWindow] = []
     for t in triggers_ms:
         cur = windows[-1] if windows else None
-        if cur is None or t > cur.end_ms:
+        if cur is None or t - PRE_MS > cur.end_ms:
             windows.append(ClipWindow(t - PRE_MS, t + POST_MS))
-        elif cur.length_ms >= MAX_MS:
-            windows.append(ClipWindow(t - PRE_MS, t + POST_MS, linked_to=len(windows) - 1))
-        else:
-            cur.end_ms = min(cur.end_ms + EXTEND_MS, cur.start_ms + MAX_MS)
+            continue
+        end = max(cur.end_ms, t + POST_MS)
+        while end - cur.start_ms > MAX_MS:
+            cut = cur.start_ms + min(MAX_MS, end - cur.start_ms - MIN_PART_MS)
+            cur.end_ms = cut
+            windows.append(ClipWindow(cut, end, linked_to=len(windows) - 1))
+            cur = windows[-1]
+        cur.end_ms = end
     return windows
 
 

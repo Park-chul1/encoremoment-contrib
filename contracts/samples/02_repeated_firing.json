@@ -1,7 +1,7 @@
 {
   "name": "02_repeated_firing",
-  "title": "Re-fires extend the clip",
-  "description": "A scream re-fires at +4 s and +12 s (each before the clip end, so +5 s each: end 210 -> 215 -> 220 s), then again at +26 s, after the clip ended, which starts a new 25 s clip.",
+  "title": "Re-fires merge into one clip",
+  "description": "A scream re-fires at +4 s, +12 s and +26 s. Each re-fire's context touches the clip, so they merge into one clip that ends 10 s after the last re-fire: [185, 236 s], 51 s.",
   "session_id": "ses-sample-02",
   "messages": [
     {
@@ -336,18 +336,6 @@
         "index": 0,
         "window_ms": [
           185000,
-          220000
-        ],
-        "linked_to": null,
-        "expected_status": "ready",
-        "reason": null,
-        "missing_ms": []
-      },
-      {
-        "event_id": "evt-0002",
-        "index": 1,
-        "window_ms": [
-          211000,
           236000
         ],
         "linked_to": null,

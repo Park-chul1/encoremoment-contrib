@@ -119,12 +119,14 @@ def test_refires_capped_linked_parts_and_duplicate_revisions(tmp_path):
     _, ctl, dev = rig(tmp_path)
     ctl.enable()
     dev.poll([event()])
-    triggers = tuple(100_000 + i * 1_000 for i in range(9))
+    triggers = tuple(100_000 + i * 2_000 for i in range(46))  # 90 s of re-fires
     update = event(revision=2, triggers=triggers)
     dev.poll([update, update, event()])
     rows = json.loads(dev.index.read_text())["clips"]
+    # Cut when the run first passes 1:30 (re-fire at 166 s), leaving a 15 s
+    # continuation that later re-fires extend. No footage is in both parts.
     assert [(r["window_ms"], r["linked_to"]) for r in rows] == [
-        ([85_000, 145_000], None), ([93_000, 118_000], 0)]
+        ([85_000, 161_000], None), ([161_000, 200_000], 0)]
     dev.shutdown()
 
 

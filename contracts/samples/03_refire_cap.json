@@ -1,7 +1,7 @@
 {
   "name": "03_refire_cap",
   "title": "Clip length cap and linked clip",
-  "description": "Continuous laughter re-fires every 4 s. Seven re-fires grow the clip from 25 s to the 60 s cap [285, 345 s]. The re-fire at 332 s cannot extend it, so it starts a linked clip [317, 342 s]; the re-fire at 336 s extends that one to 347 s.",
+  "description": "Continuous laughter re-fires every 4 s. The re-fire at 368 s would make the clip 93 s, over the 1:30 cap, so it is cut and a linked continuation starts exactly there. The cut is moved earlier so the continuation is the 15 s minimum: [285, 363 s] (1:18) and [363, 378 s] (0:15). No footage is in both parts.",
   "session_id": "ses-sample-03",
   "messages": [
     {
@@ -149,7 +149,12 @@
               316000,
               320000,
               324000,
-              328000
+              328000,
+              332000,
+              336000,
+              340000,
+              344000,
+              348000
             ],
             "start_ms": 299500,
             "end_ms": null
@@ -205,7 +210,15 @@
               324000,
               328000,
               332000,
-              336000
+              336000,
+              340000,
+              344000,
+              348000,
+              352000,
+              356000,
+              360000,
+              364000,
+              368000
             ],
             "start_ms": 299500,
             "end_ms": null
@@ -261,10 +274,18 @@
               324000,
               328000,
               332000,
-              336000
+              336000,
+              340000,
+              344000,
+              348000,
+              352000,
+              356000,
+              360000,
+              364000,
+              368000
             ],
             "start_ms": 299500,
-            "end_ms": 338000
+            "end_ms": 370000
           },
           "generations": {
             "microphone": 1,
@@ -276,7 +297,7 @@
             "content_id": "sample-movie-01",
             "title": "Sample Movie",
             "timecode_start_ms": 19400,
-            "timecode_end_ms": 57900
+            "timecode_end_ms": 89900
           },
           "source": {
             "model": "sample-fixture",
@@ -305,7 +326,7 @@
         "index": 0,
         "window_ms": [
           285000,
-          345000
+          363000
         ],
         "linked_to": null,
         "expected_status": "ready",
@@ -316,8 +337,8 @@
         "event_id": "evt-0003",
         "index": 1,
         "window_ms": [
-          317000,
-          347000
+          363000,
+          378000
         ],
         "linked_to": 0,
         "expected_status": "ready",

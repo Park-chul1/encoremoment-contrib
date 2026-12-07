@@ -193,6 +193,45 @@ def test_retried_and_missing_chunks():
     assert s.audio_chunks == 3
 
 
+class Counting(LoudnessModel):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def __call__(self, pcm):
+        self.calls += 1
+        return super().__call__(pcm)
+
+
+def test_chunks_that_waited_in_a_backlog_are_skipped_until_the_session_catches_up():
+    clock, model, pc = Clock(), Counting(), Pc()
+    s = ServerSession(SID, model, clock=clock)
+    s.on_text(pc.control("microphone", True, 1))
+    clock.t = 100.6  # each chunk arrives 0.1 s after its capture ends: the PC's clock is 100 s behind
+    s.on_audio(pc.audio(1, 0, QUIET))
+    clock.t = 101.1
+    s.on_audio(pc.audio(1, 500, QUIET))
+    assert (model.calls, s.stale_chunks) == (1, 0)
+    clock.t = 105.0  # the analysis stalled for 4 s; chunks 2 to 6 arrive at once, 3.4 s down to 1.4 s late
+    for i in range(2, 7):
+        s.on_audio(pc.audio(1, 500 * i, QUIET))
+        if i <= 4:  # more than 2 s later than the 0.1 s the session has seen: skipped, no model call
+            assert (model.calls, s.stale_chunks) == (1, i - 1)
+    assert s.audio_chunks == 4 and s.view.audio_gaps == 0  # 0, 1, 5 and 6; the PC sent every chunk
+    assert model.calls == 2  # chunks 5 and 6 restart the windows: one full window
+
+
+def test_a_steady_clock_offset_or_no_limit_skips_nothing():
+    for stale_ms, step in ((2_000, .5), (None, .9)):  # on time; or later and later, with no limit
+        clock, pc = Clock(), Pc()
+        s = ServerSession(SID, LoudnessModel(), clock=clock, stale_ms=stale_ms)
+        s.on_text(pc.control("microphone", True, 1))
+        for i in range(20):
+            clock.t = 5_000 + .6 + step * i
+            s.on_audio(pc.audio(1, 500 * i, QUIET))
+        assert s.stale_chunks == 0 and s.audio_chunks == 20
+
+
 def test_camera_generation_is_recorded_when_on():
     s, pc = new_session(), Pc()
     s.on_text(pc.control("microphone", True, 1))
