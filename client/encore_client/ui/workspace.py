@@ -656,8 +656,9 @@ class Workspace(QWidget):
         self.clips.play_file(path)
 
     def shutdown(self):
-        if self.clips.upload_dialog is not None:
-            self.clips.upload_dialog.reject()
+        dialog = getattr(self.clips, "upload_dialog", None)
+        if dialog is not None:
+            dialog.reject()
         self.timer.stop()
         self.session_panel.timer.stop()
         if self.camera is not None:

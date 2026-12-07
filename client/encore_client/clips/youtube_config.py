@@ -1,21 +1,16 @@
 """Locate and import Encore Moment's Google Desktop app registration."""
 import json
 import os
-import sys
 import tempfile
 from pathlib import Path
+
+from ..platform_support import user_config_directory
 
 BUNDLED_CONFIG = Path(__file__).resolve().parents[1] / "youtube-desktop.json"
 
 
 def user_config():
-    if sys.platform == "win32":
-        root = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming")
-    elif sys.platform == "darwin":
-        root = Path.home() / "Library/Application Support"
-    else:
-        root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return root / "EncoreMoment/youtube-desktop.json"
+    return user_config_directory() / "youtube-desktop.json"
 
 
 def find_config():

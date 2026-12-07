@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from ..platform_support import credential_store
 from .youtube_config import desktop_registration
 
 SCOPE = "https://www.googleapis.com/auth/youtube.upload"
@@ -44,17 +45,6 @@ def trim_arguments(source, trim_ms, output):
             "-crf", "32", "-b:v", "0", "-c:a", "libopus", str(output)]
 
 
-def _keyring():
-    """Use the native OS credential store when available, otherwise keep this login in memory."""
-    if sys.platform == "darwin":
-        from keyring.backends.macOS import Keyring
-    elif sys.platform == "win32":
-        from keyring.backends.Windows import WinVaultKeyring as Keyring
-    else:
-        from keyring.backends.SecretService import Keyring
-    return Keyring()
-
-
 def authorize(config_path, choose_account=False):
     if not config_path or not Path(config_path).is_file():
         raise UploadError("This copy has no YouTube app configuration. Import the team's Desktop app JSON.")
@@ -71,7 +61,7 @@ def authorize(config_path, choose_account=False):
     info = config["installed"]
     service, account = "Encore Moment YouTube", info["client_id"]
     try:
-        vault = _keyring()
+        vault = credential_store()
         refresh = None if choose_account else vault.get_password(service, account)
     except Exception:
         vault, refresh = None, None  # Includes a locked/missing OS credential store.
