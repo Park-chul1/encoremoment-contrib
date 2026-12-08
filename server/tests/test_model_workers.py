@@ -8,8 +8,11 @@ import io
 import json
 import os
 import sys
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -100,6 +103,66 @@ def test_the_worker_scripts_answer_frame_by_frame_and_window_by_window():
         module.serve(lambda x: seen.append(x) or {"n": len(seen)}, io.BytesIO(bytes(2 * size + 10)), out)
         assert out.getvalue() == 'ready\n{"n": 1}\n{"n": 2}\n'
         assert shape is None or {x.shape for x in seen} == {shape}
+
+
+@pytest.mark.parametrize("fail_first_batch", [False, True])
+def test_gpu_ast_drains_waiting_calls_in_order_and_routes_each_reply(scripted, fail_first_batch):
+    (scripted / "ast_worker.py").write_text(f"""
+import sys
+sys.path.insert(0, {str(Path(ast_worker.__file__).parent)!r})
+from ast_worker import serve_batches
+class Probe:
+    def score_batch(self, windows):
+        if {fail_first_batch!r} and len(windows) == 8:
+            raise RuntimeError("test failure")
+        return [{{"value": w[0]}} for w in windows]
+serve_batches(Probe(), sys.stdin.buffer, sys.stdout, int(sys.argv[-1]))
+""")
+    adapter = scripted / "adapter"
+    adapter.write_bytes(b"adapter")
+    model = models.AstModel(sys.executable, scripted, adapter, "cuda:0")
+    started, resume = threading.Event(), threading.Event()
+    sizes = []
+    ask = model.ask
+
+    def hold_first(data):
+        sizes.append(data[0])
+        if len(sizes) == 1:
+            started.set()
+            assert resume.wait(5)
+        return ask(data)
+
+    model.ask = hold_first
+    with ThreadPoolExecutor(max_workers=11) as pool:
+        try:
+            def submit(value):
+                return pool.submit(model, bytes([value]) * (2 * audio.WINDOW_SAMPLES))
+
+            first = submit(0)
+            assert started.wait(5)  # the lone caller was dispatched immediately
+            others = [submit(i) for i in range(1, 11)]
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                with model._condition:
+                    if len(model._pending) == 10:
+                        break
+                sleep(.005)
+            else:
+                pytest.fail("the ten concurrent callers did not reach the busy worker")
+            resume.set()
+            assert first.result(timeout=5) == {"value": 0}
+            failed = 0
+            for value, reply in enumerate(others, 1):
+                try:
+                    assert reply.result(timeout=5) == {"value": value}
+                except RuntimeError as exc:
+                    assert fail_first_batch and str(exc) == "AST inference failed"
+                    failed += 1
+            assert failed == (8 if fail_first_batch else 0)
+            assert sizes == [1, 8, 2]
+        finally:
+            resume.set()
+            model.close()
 
 
 def test_the_scripts_sizes_are_the_servers():
@@ -508,6 +571,12 @@ def test_the_ast_is_loaded_and_scores_as_the_tools_do(torch, monkeypatch):
         assert list(ours(pcm)) == list(ast_worker.OUTPUTS)
         assert np.allclose(list(ours(pcm).values()), scorer([pcm])[0])
     json.dumps(ours(pcm))
+    windows = [np.random.default_rng(i).integers(-30_000, 30_000, 15_600).astype("<i2").tobytes()
+               for i in range(8)]
+    batch = ours.score_batch(windows)
+    assert len(batch) == len(windows)
+    for row, window in zip(batch, windows):
+        assert np.allclose(list(row.values()), list(ours(window).values()))
 
 
 def test_the_ast_uses_the_gpu_if_there_is_one_and_needs_torchaudio(torch, monkeypatch):

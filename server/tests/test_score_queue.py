@@ -91,3 +91,39 @@ def test_websocket_redis_postgres(queue, tmp_path, monkeypatch):
         finally:
             stop.set()
             worker.result(timeout=3)
+
+
+def test_gpu_worker_batches_backlog_and_matches_replies_after_expiry(queue):
+    db = queue.db
+    keys = [queue.stream + f":test-{i}" for i in range(12)]
+    for i, key in enumerate(keys):
+        data = b"bad size" if i == 2 else bytes([i]) * SIZES["audio"]
+        db.eval(SUBMIT, 2, queue.stream, key, data, 10, LIMIT, key)
+    db.delete(keys[1])
+    batches = []
+
+    class Gpu:
+        name = "ast-test"
+        max_batch = 8
+
+        def score_batch(self, windows):
+            values = [w[0] for w in windows]
+            batches.append(values)
+            return [{"value": i} for i in values]
+
+    stop = threading.Event()
+    with ThreadPoolExecutor() as pool:
+        worker = pool.submit(queue.serve, Gpu(), stop)
+        try:
+            for i, key in enumerate(keys):
+                if i == 1:
+                    continue  # expired callers cannot receive a late reply
+                reply = db.blpop(key + ":reply", timeout=4)
+                expected = {"error": "invalid input size"} if i == 2 else {"scores": {"value": i}}
+                assert json.loads(reply[1]) == expected
+            assert batches == [[0, 3, 4, 5, 6, 7], [8, 9, 10, 11]]
+            assert not db.exists(keys[1] + ":reply")
+            assert db.xpending(queue.stream, GROUP)["pending"] == db.xlen(queue.stream) == 0
+        finally:
+            stop.set()
+            worker.result(timeout=3)

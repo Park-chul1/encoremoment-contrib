@@ -13,6 +13,8 @@ from pathlib import Path
 
 
 class Worker:
+    ready_messages = (b"ready\n",)
+
     def __init__(self, python, script: str, *args, what: str) -> None:
         """``script``: a file next to this one. ``what`` names the model in errors."""
         self.what = what
@@ -22,7 +24,8 @@ class Worker:
         self.process = subprocess.Popen(
             [str(python), "-u", str(Path(__file__).with_name(script)), *map(str, args)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
-        if self.process.stdout.readline() != b"ready\n":
+        self.startup_message = self.process.stdout.readline()
+        if self.startup_message not in self.ready_messages:
             self.close()
             raise RuntimeError(f"{what} failed to start")
 
