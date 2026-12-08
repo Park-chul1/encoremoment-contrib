@@ -4,7 +4,7 @@
 
 A laugh on the couch is usually over by the time someone reaches for a phone. Encore Moment uses the room’s camera and microphone to save that reaction, including the 15 seconds leading up to detection.
 
-Two questions shaped the design. How can we tell a laugh in the room from one on the soundtrack? And how little audio and video can we send to a server and still catch the reaction? We built two versions on PC to explore those questions. One sends small samples to a server. The other runs entirely on the viewer’s PC. We’d like to bring the same experience to LG smart TVs and CLOiD.
+Two questions shaped the design. How can we tell a laugh in the room from one on the soundtrack? And how little audio and video can we send to a server and still catch the reaction? Both versions use a webcam and microphone to capture the room. One sends small samples to a server. The other runs locally. We’d like to bring the same experience to the LG CLOiD home robot.
 
 <p align="center"><a href="#how-it-works">How it works</a> · <a href="#models">Models</a> · <a href="#results">Results</a> · <a href="#tradeoffs">V1 vs V2</a> · <a href="#quick-start">Quick start</a></p>
 
@@ -165,29 +165,27 @@ xychart-beta
 | Works offline | No | **Yes** | |
 | Running cost | One GPU instance (`g4dn.xlarge`) + a small RDS instance | **None** | |
 | Model update | Swap files on the server once | Ship to every device | V1 easier |
-| Fits LG TV / CLOiD | No | **Designed to** (not yet ported) | |
+| Planned LG CLOiD integration | Requires a connection to the inference server | Candidate for a local port | Robot hardware tests pending |
 
 **The trade in one sentence:** V2 gives up about **14 points of sound recall and 36 points of face recall**, and in return sends **zero bytes**, needs **no GPU**, works **offline**, and opens **44% fewer false face matches**. Both still beat the off-the-shelf baseline (53.0% sound recall). We kept both because they suit different deployments: V1 where a home has bandwidth and the service runs a GPU, V2 where the device is the product.
 
 <a id="on-device"></a>
 
-### Why V2 must fit LG hardware
+### Webcam capture and planned LG CLOiD integration
 
-The goal is to run where people actually watch together: an **LG smart TV**, the **CLOiD home robot** or an **LG gram** laptop. None of them has a datacenter GPU.
-
-| Target | Processor (public information) | What it means for us |
+| Target | Use case | Status |
 |---|---|---|
-| LG OLED evo 2026 (C6, G6, W6) | **α11 AI Processor 4K Gen3**; LG reports a 5.6× NPU gain over the 2025 α9 Gen8 | LG uses that NPU for picture and sound, so a third-party detector should plan on the Arm CPU left beside webOS |
-| Earlier LG OLED (2024) | α9 family on a **quad-core Arm Cortex-A78 + Mali-G510** | A realistic floor for installed TVs: four mobile-class cores, no CUDA |
-| LG CLOiD (CES 2026) | An LG chipset in the head; model and specifications unpublished | Shared with LG’s own robot models, so a reaction detector must be a small guest |
+| Webcam | Friends watching a match can replay their celebration, including the seconds before they started cheering. | The app uses a built-in or USB webcam and a microphone. The connected computer buffers the footage and saves the clip locally. [Webcam setup](client/README.md) |
+| LG CLOiD home robot | A family could save a moment of shared laughter at the dinner table using the robot’s sensors. | Planned integration. We still need to confirm camera and microphone access and measure inference latency while CLOiD runs its own perception tasks. |
+
+The CPU measurements below come from our development hardware.
 
 | | V1 · server models | V2 · on-device models |
 |---|---|---|
 | Sound | AST, ≈87 M parameters: **141 ms per window on 2 CPU threads**, 11 ms on a T4 | YAMNet, 3.7 M parameters: **6.1 ms per window on 2 CPU threads** (23× faster) |
 | Face | YuNet + ConvNeXt-Tiny (`convnext.onnx` ≈110 MB): 24–71 ms on 2 CPU threads | MediaPipe Face Landmarker + a 1,858-weight head (a few dozen KB) |
-| Budget per 0.48 s window | Too heavy for a shared TV CPU | Fits with room to spare on a desktop CPU |
 
-We have **not** run V2 on a TV or on CLOiD yet. YAMNet is a MobileNet that ports routinely to mobile NPUs and both team heads are tiny, so V2 is the version we would port first. An int8 AST that may let V1 run on a CPU, and moving V1’s face model onto the GPU, are measured in [app versions](docs/app-versions.md#speed-int8-ast-on-a-cpu-convnext-on-the-gpu-2026-12-03).
+V2 is our first candidate for CLOiD because its audio model used less CPU time in these tests. End-to-end timing on the robot is still unknown. An int8 AST that may let V1 run on a CPU, and moving V1’s face model onto the GPU, are measured in [app versions](docs/app-versions.md#speed-int8-ast-on-a-cpu-convnext-on-the-gpu-2026-12-03).
 
 ---
 
