@@ -69,12 +69,15 @@ class Ast:
         self(bytes(2 * WINDOW_SAMPLES))  # a wrong file fails here, and the first real window is not slow
 
     def __call__(self, pcm):
+        return self.score_batch([pcm])[0]
+
+    def score_batch(self, windows):
         torch = self.torch
-        wave = np.frombuffer(pcm, "<i2").astype(np.float32) / 32768
-        x = self.features([wave], sampling_rate=RATE, return_tensors="pt")["input_values"].to(self.device)
+        waves = [np.frombuffer(pcm, "<i2").astype(np.float32) / 32768 for pcm in windows]
+        x = self.features(waves, sampling_rate=RATE, return_tensors="pt")["input_values"].to(self.device)
         with torch.inference_mode():
-            scores = torch.sigmoid(self.model(x).logits.float()).cpu().numpy()[0]
-        return {name: float(v) for name, v in zip(OUTPUTS, scores, strict=True)}
+            scores = torch.sigmoid(self.model(x).logits.float()).cpu().numpy()
+        return [{name: float(v) for name, v in zip(OUTPUTS, row, strict=True)} for row in scores]
 
 
 class AstInt8:
@@ -126,8 +129,35 @@ def serve(model, source, out):
 def main(argv):
     out = os.fdopen(os.dup(1), "w")
     os.dup2(2, 1)  # what a library prints must not be taken for a result
-    weights, adapter, device = argv
-    serve(load(weights, adapter, device), sys.stdin.buffer, out)
+    weights, adapter, device, *limit = argv
+    model = load(weights, adapter, device)
+    if limit and getattr(model, "device", "").startswith("cuda"):
+        serve_batches(model, sys.stdin.buffer, out, int(limit[0]))
+    else:
+        serve(model, sys.stdin.buffer, out)
+
+
+def serve_batches(model, source, out, limit):
+    """Each request is a count byte followed by that many fixed-size windows, in reply order."""
+    out.write("ready-batch\n")
+    out.flush()
+    size = 2 * WINDOW_SAMPLES
+    while header := source.read(1):
+        count = header[0]
+        if not 1 <= count <= limit:
+            raise ValueError("invalid AST batch size")
+        data = source.read(count * size)
+        if len(data) != count * size:
+            raise EOFError("incomplete AST batch")
+        view = memoryview(data)
+        windows = [view[i:i + size] for i in range(0, len(data), size)]
+        try:
+            result = model.score_batch(windows)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print(f"AST batch failed: {exc}", file=sys.stderr, flush=True)
+            result = {"error": "AST inference failed"}
+        out.write(json.dumps(result) + "\n")
+        out.flush()
 
 
 if __name__ == "__main__":

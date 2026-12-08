@@ -171,6 +171,12 @@ a version and connecting the desktop app are in [deploy/aws-v1/README.md](../dep
 
 ## Running the server version by hand on a single GPU host
 
+On CUDA, V1 scores up to eight waiting AST audio windows in one forward pass.
+An idle worker starts with the first available window. Backlogged windows share the next
+pass, in arrival order, and each session receives its own scores. This applies to both
+the Redis Streams deployment and a directly connected V1 server. CPU and int8 AST scoring
+still process one window per call.
+
 This is how V1 was first tested, on a RunPod Pod. Any Linux host with an NVIDIA GPU (a T4 is enough) and Python 3.12
 works. **The server has no login of its own: never expose its port.** Expose only SSH, no HTTP port, and reach the
 server through an SSH tunnel.

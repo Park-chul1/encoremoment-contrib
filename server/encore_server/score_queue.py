@@ -89,27 +89,46 @@ class ScoreQueue:
                 raise
         consumer = uuid4().hex
         cursor = "0-0"
+        limit = getattr(model, "max_batch", 1) if self.kind == "audio" else 1
         while not stop.is_set():
             if not getattr(model, "ready", True):
                 raise RuntimeError(f"{self.kind} model stopped")
             self.db.set(self.heartbeat, model.name, ex=4)
-            cursor, jobs, *_ = self.db.xautoclaim(self.stream, GROUP, consumer, 1000, cursor, count=1)
+            cursor, jobs, *_ = self.db.xautoclaim(self.stream, GROUP, consumer, 1000, cursor, count=limit)
             if not jobs:
-                batch = self.db.xreadgroup(GROUP, consumer, {self.stream: ">"}, count=1, block=500)
+                # COUNT is an upper bound. A blocked read wakes on the first available job.
+                batch = self.db.xreadgroup(GROUP, consumer, {self.stream: ">"}, count=limit, block=500)
                 jobs = batch[0][1] if batch else []
-            for entry, fields in jobs:
-                job = fields[b"job"]
-                data = self.db.get(job)
-                result = {"error": "expired"}
-                if data is not None:
-                    try:
-                        if len(data) != SIZES[self.kind]:
-                            raise ValueError("invalid score input size")
-                        result = {"scores": model(data)}
-                    except (RuntimeError, ValueError, OSError):
-                        result = {"error": "model failed"}
-                self.db.eval(FINISH, 3, self.stream, job, job + b":reply", GROUP, entry,
-                             json.dumps(result, allow_nan=False), TIMEOUT)
+            if jobs:
+                self._score_jobs(model, jobs, limit)
+
+    def _score_jobs(self, model, jobs, limit):
+        keys = [fields[b"job"] for _, fields in jobs]
+        values = self.db.mget(keys)
+        pending = []
+        windows = []
+        for (entry, _), key, data in zip(jobs, keys, values, strict=True):
+            if data is None or len(data) != SIZES[self.kind]:
+                self._finish(entry, key, {"error": "expired" if data is None else "invalid input size"})
+            else:
+                pending.append((entry, key))
+                windows.append(data)
+        if not windows:
+            return
+        try:
+            scores = model.score_batch(windows) if limit > 1 else [model(windows[0])]
+            if len(scores) != len(pending):
+                raise ValueError("wrong number of scores")
+        except (RuntimeError, ValueError, OSError):
+            for entry, key in pending:
+                self._finish(entry, key, {"error": "model failed"})
+            return
+        for (entry, key), score in zip(pending, scores, strict=True):
+            self._finish(entry, key, {"scores": score})
+
+    def _finish(self, entry, job, result):
+        self.db.eval(FINISH, 3, self.stream, job, job + b":reply", GROUP, entry,
+                     json.dumps(result, allow_nan=False), TIMEOUT)
 
 
 def queues(db):

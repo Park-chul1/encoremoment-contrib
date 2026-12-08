@@ -18,9 +18,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import os
+from collections import deque
+from concurrent.futures import Future
 from pathlib import Path
+from threading import Condition
 
-from .audio import rms_db
+from .audio import WINDOW_SAMPLES, rms_db
 from .worker import Worker
 
 SHORT_DIGEST = 16  # hex digits in a model name; the full 64 are logged at startup
@@ -120,6 +123,9 @@ class AstModel(Worker):
     then name that file, so int8 scores are never taken for the measured fp32 ones.
     """
 
+    ready_messages = (b"ready\n", b"ready-batch\n")
+    MAX_BATCH = 8
+
     def __init__(self, python, weights, adapter, device: str = "auto") -> None:
         if device == "cpu-int8":
             self.sha256 = sha256_file(Path(adapter).with_name("ast-int8.onnx"))
@@ -127,10 +133,54 @@ class AstModel(Worker):
         else:
             self.sha256 = sha256_file(adapter)
             self.name = tagged("ast-lora", self.sha256)
-        super().__init__(python, "ast_worker.py", weights, adapter, device, what="AST")
+        super().__init__(python, "ast_worker.py", weights, adapter, device, self.MAX_BATCH, what="AST")
+        self.max_batch = self.MAX_BATCH if self.startup_message == b"ready-batch\n" else 1
+        self._condition = Condition()
+        self._pending = deque()
+        self._busy = False
+
+    def score_batch(self, windows):
+        if not 1 <= len(windows) <= self.max_batch or any(len(w) != 2 * WINDOW_SAMPLES for w in windows):
+            raise ValueError("invalid AST batch size or PCM window")
+        if self.max_batch == 1:
+            return [self.ask(windows[0])]
+        scores = self.ask(bytes([len(windows)]) + b"".join(windows))
+        if isinstance(scores, dict) and "error" in scores:
+            raise RuntimeError(scores["error"])
+        if not isinstance(scores, list) or len(scores) != len(windows):
+            raise ValueError("AST worker returned the wrong number of scores")
+        return scores
 
     def __call__(self, pcm: bytes) -> dict[str, float]:
-        return self.ask(pcm)
+        if self.max_batch == 1:
+            return self.score_batch([pcm])[0]
+        if len(pcm) != 2 * WINDOW_SAMPLES:
+            raise ValueError("invalid AST PCM window")
+        # Direct V1 sessions call concurrently. The oldest waiting caller dispatches
+        # whatever has accumulated while the GPU was busy, without a batching timer.
+        reply = Future()
+        with self._condition:
+            self._pending.append((pcm, reply))
+            self._condition.wait_for(
+                lambda: reply.done() or (not self._busy and self._pending[0][1] is reply)
+            )
+            if reply.done():
+                return reply.result()
+            self._busy = True
+            batch = [self._pending.popleft() for _ in range(min(len(self._pending), self.max_batch))]
+        try:
+            scores = self.score_batch([data for data, _ in batch])
+        except BaseException as exc:
+            for _, future in batch:
+                future.set_exception(exc)
+        else:
+            for (_, future), score in zip(batch, scores, strict=True):
+                future.set_result(score)
+        finally:
+            with self._condition:
+                self._busy = False
+                self._condition.notify_all()
+        return reply.result()
 
 
 def load_model(name: str, *, yamnet_path: str | None = None):
