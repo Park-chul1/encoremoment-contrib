@@ -13,8 +13,9 @@ from pathlib import Path
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget
 from .deletion import DeletionManager
+from .download import INSTAGRAM, TWITCH
 from .download import unavailable_reason as download_unavailable_reason
 from .model import ClipStatus, effective_label, gap_detail, load_index, playable_path
 from .storage import atomic_index, index_lock
@@ -42,6 +43,12 @@ class ClipPanel(QWidget):
         self.download_reason = download_unavailable_reason()
         self.download_dialog = None
         self.upload_button = QPushButton("Upload to YouTube…")
+        self.share_button = QPushButton("Share…")
+        share_menu = QMenu(self.share_button)
+        for target in (INSTAGRAM, TWITCH):
+            action = share_menu.addAction(target.name)
+            action.triggered.connect(lambda _checked=False, dest=target: self.share_selected(dest))
+        self.share_button.setMenu(share_menu)
         self.upload_dialog = None
         self._youtube_credentials = None
         self.delete_button = QPushButton("Delete clip…")
@@ -82,7 +89,7 @@ class ClipPanel(QWidget):
         playback.addWidget(self.play_button, 2)
         playback.addWidget(self.stop_button, 1)
         manage = QHBoxLayout()
-        for button in (self.download_button, self.upload_button, self.delete_button, self.refresh_button):
+        for button in (self.download_button, self.upload_button, self.share_button, self.delete_button, self.refresh_button):
             manage.addWidget(button, 1)
         layout.addLayout(playback)
         layout.addLayout(manage)
@@ -152,6 +159,8 @@ class ClipPanel(QWidget):
         self.play_button.setEnabled(path is not None)
         self.upload_button.setEnabled(path is not None and self.upload_dialog is None)
         self.download_button.setEnabled(path is not None and self.download_reason is None)
+        self.share_button.setEnabled(self.download_button.isEnabled())
+        self.share_button.setToolTip(self.download_reason or "Prepare this clip for Instagram or Twitch.")
         self.download_button.setToolTip(
             f"Cannot download clips: {self.download_reason}." if self.download_reason
             else "Save the part between the borders as an MP4 video.")
@@ -294,6 +303,11 @@ class ClipPanel(QWidget):
         clip = self.selected()
         return self.download(clip) if clip is not None else None
 
+    def share_selected(self, destination):
+        clip = self.selected()
+        if clip and playable_path(clip, self.index_path.parent) and not self.download_reason:
+            return self.download(clip, destination=destination)
+
     def upload_selected(self):
         from .youtube_dialog import YouTubeDialog
 
@@ -325,12 +339,13 @@ class ClipPanel(QWidget):
         return (self.playing_clip is not None and self.download_reason is None
                 and playable_path(self.playing_clip, self.index_path.parent) is not None)
 
-    def download(self, clip):
+    def download(self, clip, *, destination=None):
         """Open Download clip for ``clip`` (ui/download_dialog.py). The clip in the
         player downloads with its borders as they are now, saved or not."""
         from ..ui.download_dialog import DownloadDialog
         range_ms = self.play_range() if clip.clip_id == self.playing_id and self._play_range else None
-        self.download_dialog = DownloadDialog(clip, self.index_path.parent, range_ms, self.window())
+        self.download_dialog = DownloadDialog(clip, self.index_path.parent, range_ms, self.window(),
+                                              destination=destination)
         self.download_dialog.open()
         return self.download_dialog
 

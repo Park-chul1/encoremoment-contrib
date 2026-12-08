@@ -283,3 +283,76 @@ def test_the_playing_clip_downloads_with_its_borders_as_they_are(app, index):
         dialog.reject()
     finally:
         stage.show_film()
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("destination", [dl.INSTAGRAM, dl.TWITCH], ids=lambda d: d.name)
+def test_share_menu_exports_then_opens_the_platform(app, index, tmp_path, monkeypatch, destination):
+    opened = []
+    # The first launch fails. The saved file must be reusable on the next attempt.
+    def open_browser(url):
+        opened.append(url.toString())
+        return len(opened) > 1
+
+    monkeypatch.setattr(download_dialog.QDesktopServices, "openUrl", open_browser)
+    panel = ClipPanel(index)
+    try:
+        panel.list.setCurrentRow(next(i for i, c in enumerate(panel.clips) if c.status.value == "pending"))
+        assert not panel.share_button.isEnabled()
+        panel.list.setCurrentRow(next(i for i, c in enumerate(panel.clips) if c.clip_id == "clip_001"))
+        # The preview's current borders override the saved 1–9 s range.
+        panel.playing_id = "clip_001"
+        panel._play_range = (2_000, 4_000)
+        next(a for a in panel.share_button.menu().actions() if a.text() == destination.name).trigger()
+        dialog = panel.download_dialog
+        assert dialog.destination == destination and dialog.mode() == dl.CAMERA
+        assert not dialog.has_screen() and not opened
+        path = tmp_path / "my highlight.mp4"
+        dialog.ask_path = lambda _: str(path)
+        assert dialog.save()
+        wait_for(app, lambda: dialog.process is None)
+        assert dialog.saved_paths == (path,) and opened == [destination.url]
+        assert "Could not open the browser" in dialog.status.text()
+        media = dl.probe(path)
+        assert media.duration_ms == 2_000 and media.audio
+        expected = (720, 1280, 30) if destination == dl.INSTAGRAM else (640, 360, dl.probe(CAMERA_FILE).fps)
+        assert (media.width, media.height, media.fps) == expected
+        streams = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "json", str(path)]))
+        assert {s["codec_name"] for s in streams["streams"]} == {"h264", "aac"}
+        dialog.copy_btn.click()
+        assert app.clipboard().text() == str(path)
+        modified = path.stat().st_mtime_ns
+        dialog.save_btn.click()
+        assert opened == [destination.url] * 2 and destination.instructions in dialog.status.text()
+        assert path.stat().st_mtime_ns == modified
+    finally:
+        if panel.download_dialog:
+            panel.download_dialog.reject()
+        panel.close()
+
+
+@needs_ffmpeg
+def test_cancelled_or_failed_share_never_opens_the_site(app, index, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(download_dialog.QDesktopServices, "openUrl", lambda url: opened.append(url))
+    panel = ClipPanel(index)
+    panel.list.setCurrentRow(next(i for i, c in enumerate(panel.clips) if c.clip_id == "clip_002"))
+    dialog = panel.share_selected(dl.TWITCH)
+    try:
+        dialog.ask_path = lambda _: ""
+        assert not dialog.save()
+        dialog.ask_path = lambda _: str(dialog.camera_path)
+        assert not dialog.save() and dialog.camera_path.is_file()
+        path = tmp_path / "aborted.mp4"
+        dialog.ask_path = lambda _: str(path)
+        assert dialog.save()
+        dialog.cancel()
+        assert not path.exists() and not list(tmp_path.glob("*.part"))
+        dialog.ask_path = lambda _: str(tmp_path / "missing" / "failed.mp4")
+        assert dialog.save()
+        wait_for(app, lambda: dialog.process is None)
+        assert dialog.error and not opened and not dialog.saved_paths
+    finally:
+        dialog.reject()
+        panel.close()

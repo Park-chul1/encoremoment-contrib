@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, QStandardPaths, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen
-from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QLayout, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLayout, QMessageBox,
                                QProgressBar, QPushButton, QRadioButton, QSlider, QVBoxLayout, QWidget)
 
 from ..clips import download
@@ -141,9 +141,10 @@ class DownloadDialog(QDialog):
     """Save ``clip`` (its ``range_ms`` of the file, or its borders) as MP4."""
     saved = Signal(bool)   # True when the files are written, False when it failed
 
-    def __init__(self, clip, base_dir: Path, range_ms=None, parent=None):
+    def __init__(self, clip, base_dir: Path, range_ms=None, parent=None, *, destination=None):
         super().__init__(parent)
-        self.setWindowTitle("Download clip")
+        self.destination = destination
+        self.setWindowTitle(f"Share to {destination.name}" if destination else "Download clip")
         self.clip = clip
         self.process = None
         self.job = None
@@ -170,10 +171,14 @@ class DownloadDialog(QDialog):
         self.progress.setVisible(False)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        self.save_btn = QPushButton("Save…")
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.save_btn = QPushButton(f"Save MP4 and open {destination.name}…" if destination else "Save…")
         self.save_btn.setDefault(True)
         self.folder_btn = QPushButton("Open folder")
         self.folder_btn.setVisible(False)
+        self.copy_btn = QPushButton("Copy file path")
+        self.copy_btn.hide()
+        self.copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(str(self.saved_paths[0])))
         self.close_btn = QPushButton("Cancel")
         self.save_btn.clicked.connect(self.save)
         self.folder_btn.clicked.connect(self._open_folder)
@@ -209,7 +214,7 @@ class DownloadDialog(QDialog):
         layout.addWidget(self.status)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        for button in (self.folder_btn, self.save_btn, self.close_btn):
+        for button in (self.folder_btn, self.copy_btn, self.save_btn, self.close_btn):
             buttons.addWidget(button)
         layout.addLayout(buttons)
         self.status.setText(self.error or "")
@@ -232,6 +237,12 @@ class DownloadDialog(QDialog):
         seconds = (self.end_ms - self.start_ms) / 1000
         self.info.setText(f"{self.clip.event_type} · {self.clip.timecode}: {seconds:.1f} s, "
                           "the part between the borders, as MP4.")
+        if self.destination:
+            format_note = ("Portrait 9:16 with padding to keep everyone in frame."
+                           if self.destination == download.INSTAGRAM else "Original camera aspect ratio.")
+            self.note.setText(f"Camera video and recorded room audio. {format_note} "
+                              + self.destination.instructions)
+            return
         if self.clip.screen:
             path = (base_dir / self.clip.screen[0].path).resolve()
             pieces = download.screen_pieces(self.clip.screen, self.start_ms, self.end_ms)
@@ -289,12 +300,21 @@ class DownloadDialog(QDialog):
         """Ask where, then start writing. False if nothing was started."""
         if self.process is not None:
             return False
+        if self.destination and self.saved_paths:
+            self._open_destination()
+            return False
         folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
-        chosen = self.ask_path(Path(folder or Path.home()) / f"{download.default_name(self.clip)}.mp4")
+        name = download.default_name(self.clip)
+        if self.destination:
+            name += "-" + self.destination.name.lower()
+        chosen = self.ask_path(Path(folder or Path.home()) / f"{name}.mp4")
         if not chosen:
             return False
         mode = self.mode()
         outputs = download.output_paths(Path(chosen), mode)
+        if self.destination and outputs[0].resolve() == self.camera_path.resolve():
+            self._failed("Choose a new filename to keep the original recording.")
+            return False
         # The file dialog already asked about the chosen name itself.
         existing = [p for p in outputs if p.exists() and p != Path(chosen)]
         if existing and not self.confirm_replace(existing):
@@ -303,7 +323,7 @@ class DownloadDialog(QDialog):
         box = self.placer.box if self.has_screen() else last_box
         last_box = box
         self.job = download.Job(self.camera_path, self.start_ms, self.end_ms, outputs, mode,
-                                self.screen_path, self.pieces, box)
+                                self.screen_path, self.pieces, box, destination=self.destination)
         try:
             args = download.command(self.job, self.camera, self.screen_media,
                                     ffmpeg=self.ffmpeg, encoder=self.encoder)
@@ -358,7 +378,17 @@ class DownloadDialog(QDialog):
         self.save_btn.setEnabled(True)
         self.folder_btn.setVisible(True)
         self.close_btn.setText("Close")
+        if self.destination:
+            self.copy_btn.show()
+            self.save_btn.setText(f"Open {self.destination.name}")
+            self._open_destination()
         self.saved.emit(True)
+
+    def _open_destination(self):
+        opened = QDesktopServices.openUrl(QUrl(self.destination.url))
+        next_step = (self.destination.instructions if opened else
+                     f"Could not open the browser. Go to {self.destination.url} and select the file.")
+        self.status.setText(f"Saved {self.saved_paths[0]}\n{next_step}")
 
     def _failed(self, message):
         self.error = message

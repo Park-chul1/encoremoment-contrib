@@ -107,6 +107,22 @@ class Box:
 
 
 @dataclass(frozen=True)
+class ShareDestination:
+    name: str
+    url: str
+    instructions: str
+
+
+INSTAGRAM = ShareDestination(
+    "Instagram", "https://www.instagram.com/",
+    "Choose Create → Post, select the saved MP4 and finish sharing on Instagram.")
+TWITCH = ShareDestination(
+    "Twitch", "https://dashboard.twitch.tv/",
+    "In Content → Video Producer, choose Upload and select the saved MP4. "
+    "Twitch accepts uploads from Affiliate and Partner accounts.")
+
+
+@dataclass(frozen=True)
 class Job:
     """One download: ``outputs`` are the final files (two for ``TWO_FILES``:
     camera, then screen)."""
@@ -118,6 +134,7 @@ class Job:
     screen: Path | None = None
     pieces: tuple[Piece, ...] = ()
     box: Box = Box()
+    destination: ShareDestination | None = None
 
     @property
     def duration_ms(self) -> int:
@@ -238,7 +255,12 @@ def command(job: Job, camera: Media, screen: Media | None = None, *,
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats",
             "-progress", "pipe:1", "-y",
             "-ss", _seconds(job.start_ms), "-t", length, "-i", str(job.camera)]
-    graph = [f"[0:v]scale={cw}:{ch},{_exact(fps, job.duration_ms)}[cam]"]
+    scale = f"scale={cw}:{ch}"
+    if job.destination == INSTAGRAM:
+        fps = 30
+        scale = ("scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                 "pad=720:1280:(ow-iw)/2:(oh-ih)/2")
+    graph = [f"[0:v]{scale},{_exact(fps, job.duration_ms)}[cam]"]
     if job.mode != CAMERA:
         if screen is None or job.screen is None or not job.pieces:
             raise ValueError("this clip has no screen recording")
@@ -264,6 +286,8 @@ def command(job: Job, camera: Media, screen: Media | None = None, *,
     video = ["-c:v", encoder, "-pix_fmt", "yuv420p", "-r", str(fps)]
     video += ["-preset", "veryfast", "-crf", "20"] if encoder == "libx264" else ["-b:v", "4M"]
     sound = ["-map", "0:a?", "-c:a", "aac", "-b:a", "128k"]
+    if job.destination:
+        sound += ["-ar", "48000"]
     tail = ["-t", length, "-movflags", "+faststart", "-f", "mp4"]
     parts = job.parts
     if job.mode == CAMERA:

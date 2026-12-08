@@ -11,6 +11,17 @@ See the [root README](../README.md) for the common entry point and team workflow
 `ui_main.py` and `python -m encore_client.session` are aliases for the common entry point.
 The documentation below preserves implementation details for the player and EM-23. Earlier test counts describe their original validation; consult the PR for the latest integration results.
 
+## Share a saved clip to Instagram or Twitch
+
+In **Saved clips**, select a playable clip, choose **Share… → Instagram** or **Share… → Twitch**, then choose where to save the MP4. The app exports the camera and recorded room audio between the current trim borders. It opens the platform in your browser once the export finishes. Use **Copy file path** in the dialog to locate the MP4 in the site's file picker.
+
+| Destination | Export | Finish in the browser |
+|---|---|---|
+| Instagram | 720 × 1280 at 30 fps, padded to keep everyone in frame | Choose **Create → Post**, select the MP4, review the preview and share. |
+| Twitch | Original camera aspect ratio and frame rate | Open **Content → Video Producer → Upload**, select the MP4 and review publication settings. File uploads require an Affiliate or Partner account. [Twitch upload guide](https://help.twitch.tv/s/article/video-on-demand?language=en_US) |
+
+Both exports use FFmpeg and ffprobe with H.264 video and AAC for clips with audio. The saved MP4 stays on your computer if you close the browser or need to retry.
+
 ## Upload a saved clip to YouTube
 
 Download and extract **encore-moment-youtube.zip** from a configured [team release](https://github.com/SWE-encore/encoremoment/releases), then install and launch the desktop app with the normal Quick Start. The archive includes the team's app registration. The standard Python install includes the Google upload client and an FFmpeg fallback on supported platforms.

@@ -257,6 +257,8 @@ cd client && ../.venv/bin/python -m encore_client --demo
 
 `--demo` starts a built-in fake server that replays recorded events, so the timeline, Highlights and saved clips work without a camera or a model. Click **Open video**, then **Start session**.
 
+**Share a highlight to Instagram or Twitch.** In **Saved clips**, select a clip and choose **Share…**. The app saves the edited camera clip as an MP4 and opens the platform in your browser to finish posting. [Instagram and Twitch sharing](client/README.md#share-a-saved-clip-to-instagram-or-twitch)
+
 **Upload a highlight to YouTube.** Use the team's configured `encore-moment-youtube.zip` release asset. In **Saved clips**, choose **Upload to YouTube…**, connect your channel and confirm the title and visibility (initially **Private**). The desktop sends the selected camera clip and room audio directly from your PC. The bounds match the clip preview. [Account connection and release setup](client/README.md#upload-a-saved-clip-to-youtube)
 
 **With real detection** (model folders from the Kaggle outputs: [setup](docs/app-versions.md#the-model-files)):
